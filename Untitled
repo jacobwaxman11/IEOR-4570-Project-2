@@ -1,0 +1,13 @@
+    - User story
+        - The target users for NYC Rental agents are all New Yorkers who are looking for their next apartment. 
+    - Design
+        - The agent has seen over 1000 Manhattan rental apartments in the $3k-$10k price range. The apartment listings are stored in a Google Cloud database (Big Query). The images provided in the apartment listing are independently evaluated by the Gemini API to get metrics. Regression models are ran on the listing data to evaluate apartment deal scores. The agent has read access to the full database (included regression results) and use this information to answer user questions. 
+        - Additionally, the agent has access to the Google Places API to get better about NYC neighborhoods.
+    - Evaluations
+        - langfuse
+    - Token cost
+    - Metrics
+        - Text2SQL queries required to answer a question
+        - 
+    - risks
+        - Determining better locations within neighborhoods without telling the agents specific streets to prioritize

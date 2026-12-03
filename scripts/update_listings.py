@@ -215,7 +215,7 @@ def parse_args() -> argparse.Namespace:
     p.add_argument(
         "--max-listings-checked",
         type=int,
-        default=100,
+        default=250,
         help="Cap how many stale listings to request from StreetEasy this run",
     )
     p.add_argument(

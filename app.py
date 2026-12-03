@@ -12,7 +12,6 @@ from agents import (
     ModelSettings,
     Runner,
     RunHooks,
-    set_tracing_disabled,
 )
 from agents.extensions.models.litellm_model import LitellmModel
 from agents.run_config import ModelInputData, RunConfig
@@ -49,8 +48,8 @@ from tools import (
     start_read_mappings,
 )
 
-# Traces upload to OpenAI by default, which needs an OpenAI key. We're on Gemini.
-set_tracing_disabled(True)
+# Keys off: Agents tracing stays disabled. Keys on: spans go to Langfuse, not OpenAI.
+observe.install()
 
 # --- The Agent ---
 
@@ -158,7 +157,15 @@ agent = Agent(
     name="NYC Rental Agent",
     instructions=_INSTRUCTIONS,
     model=LitellmModel(model="vertex_ai/gemini-3.8-flash", api_key="unused"),
-    model_settings=ModelSettings(extra_args={"vertex_location": "global"}),
+    model_settings=ModelSettings(
+        include_usage=True,
+        extra_args={
+            "vertex_location": "global",
+            # Gemini already spends reasoning tokens. Ask it to return that text
+            # so each generation in Langfuse shows the thinking, not only the count.
+            "thinking": {"type": "enabled", "summary": "auto"},
+        },
+    ),
     tools=[read_mappings, get_enum_values, run_sql, *ANALYSIS_TOOLS, *PLACES_TOOLS],
 )
 
@@ -605,13 +612,11 @@ async def _arm_mappings(session, hooks) -> None:
         hooks.prefetch_result = catalog
 
 
-def _open_turn(account_id: str, session_id: str, message: str) -> tuple[RentalContext, observe.TurnTrace]:
+def _open_turn(account_id: str, session_id: str, message: str) -> RentalContext:
     profile = accounts.get_profile(account_id)
     ctx = RentalContext(account_id=account_id, profile=profile, user_message=message)
     CURRENT.set(ctx)
-    trace = observe.start_trace(account_id, session_id, message)
-    ctx.trace_id = trace.trace_id
-    return ctx, trace
+    return ctx
 
 
 async def _pause_for_approval(result, hooks, trace, session_id, account_id) -> bool:
@@ -649,29 +654,32 @@ async def chat(body: ChatRequest, http_request: Request):
     await asyncio.to_thread(accounts.clear_pending, session_id)
     start_read_mappings()
     session = open_session(session_id)
-    ctx, trace = _open_turn(account_id, session_id, body.message)
-    hooks = RecordToolCalls(trace=trace)
+    ctx = _open_turn(account_id, session_id, body.message)
+    hooks = RecordToolCalls()
     run_config = RunConfig(call_model_input_filter=_prepare_model_input)
 
     async def run():
-        try:
-            await _arm_mappings(session, hooks)
-            result = await Runner.run(
-                agent,
-                body.message,
-                session=session,
-                hooks=hooks,
-                max_turns=25,
-                run_config=run_config,
-                context=ctx,
-            )
-            if await _pause_for_approval(result, hooks, trace, session_id, account_id):
-                return
-            response = result.final_output or ""
-        except Exception as e:
-            # Auth, billing, a model that is not running: show it in the chat, not as a 500.
-            response = f"Model call failed: {type(e).__name__}: {str(e)[:300]}"
-        await _emit_done(hooks, trace, body.message, response, session_id, account_id, ctx.profile)
+        with observe.begin_turn(account_id, session_id, body.message, feature="chat") as trace:
+            hooks.trace = trace
+            ctx.trace_id = trace.trace_id
+            try:
+                await _arm_mappings(session, hooks)
+                result = await Runner.run(
+                    agent,
+                    body.message,
+                    session=session,
+                    hooks=hooks,
+                    max_turns=25,
+                    run_config=run_config,
+                    context=ctx,
+                )
+                if await _pause_for_approval(result, hooks, trace, session_id, account_id):
+                    return
+                response = result.final_output or ""
+            except Exception as e:
+                # Auth, billing, a model that is not running: show it in the chat, not as a 500.
+                response = f"Model call failed: {type(e).__name__}: {str(e)[:300]}"
+            await _emit_done(hooks, trace, body.message, response, session_id, account_id, ctx.profile)
 
     return _event_stream(hooks, run)
 
@@ -697,9 +705,7 @@ async def resume(body: ResumeRequest, http_request: Request):
 
     state = await RunState.from_json(agent, payload, context_deserializer=restore)
     ctx = CURRENT.get() or RentalContext(account_id=account_id, profile=accounts.get_profile(account_id))
-    trace = observe.start_trace(account_id, body.session_id, ctx.user_message or "profile approval")
-    ctx.trace_id = trace.trace_id
-    hooks = RecordToolCalls(trace=trace)
+    hooks = RecordToolCalls()
     run_config = RunConfig(call_model_input_filter=_prepare_model_input)
     for item in state.get_interruptions():
         if body.approved:
@@ -711,23 +717,31 @@ async def resume(body: ResumeRequest, http_request: Request):
             )
 
     async def run():
-        try:
-            result = await Runner.run(
-                agent,
-                state,
-                session=session,
-                hooks=hooks,
-                max_turns=25,
-                run_config=run_config,
+        with observe.begin_turn(
+            account_id,
+            body.session_id,
+            ctx.user_message or "profile approval",
+            feature="profile-approval",
+        ) as trace:
+            hooks.trace = trace
+            ctx.trace_id = trace.trace_id
+            try:
+                result = await Runner.run(
+                    agent,
+                    state,
+                    session=session,
+                    hooks=hooks,
+                    max_turns=25,
+                    run_config=run_config,
+                )
+                if await _pause_for_approval(result, hooks, trace, body.session_id, account_id):
+                    return
+                response = result.final_output or ""
+            except Exception as e:
+                response = f"Model call failed: {type(e).__name__}: {str(e)[:300]}"
+            await _emit_done(
+                hooks, trace, ctx.user_message, response, body.session_id, account_id, ctx.profile
             )
-            if await _pause_for_approval(result, hooks, trace, body.session_id, account_id):
-                return
-            response = result.final_output or ""
-        except Exception as e:
-            response = f"Model call failed: {type(e).__name__}: {str(e)[:300]}"
-        await _emit_done(
-            hooks, trace, ctx.user_message, response, body.session_id, account_id, ctx.profile
-        )
 
     return _event_stream(hooks, run)
 

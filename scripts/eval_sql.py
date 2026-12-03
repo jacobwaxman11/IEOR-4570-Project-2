@@ -5,7 +5,8 @@ local database. Add `--agent` to also run the chat agent and score whether its
 tool payload contains the oracle listing or the expected chart type.
 
 When LANGFUSE_PUBLIC_KEY and LANGFUSE_SECRET_KEY are set, each case is written
-to the Langfuse dataset `rental-sql-gold` and scored as `sql_expected_hit`.
+to the Langfuse dataset `rental-sql-gold` and scored as `sql_expected_hit` on
+an experiment trace. `--agent` runs the chat agent inside that same experiment.
 """
 
 from __future__ import annotations
@@ -146,39 +147,7 @@ def _hit_text(blob: str, expected: dict) -> bool:
 
 
 def _publish(case: dict, expected: dict, hit: bool, output: str) -> None:
-    langfuse = observe.client()
-    if langfuse is None:
-        return
-    try:
-        try:
-            langfuse.create_dataset(
-                name=DATASET,
-                description="Gold rental questions for SQL, charts, and commute answers.",
-            )
-        except Exception:
-            pass
-        langfuse.create_dataset_item(
-            dataset_name=DATASET,
-            id=f"rental-sql-{case['id']}",
-            input={"question": case["question"]},
-            expected_output=expected,
-        )
-        span = langfuse.start_observation(
-            name="sql_eval",
-            as_type="span",
-            input={"question": case["question"]},
-            output={"preview": output[:500]},
-            metadata={"dataset": DATASET, "case": case["id"]},
-        )
-        span.score(
-            name="sql_expected_hit",
-            value=1 if hit else 0,
-            comment=case["id"],
-        )
-        span.end()
-        langfuse.flush()
-    except Exception as exc:
-        print(f"  langfuse: {type(exc).__name__}: {exc}")
+    observe.record_gold(case["id"], case["question"], expected, hit, output)
 
 
 def _listing_checks() -> list[tuple[str, bool]]:
@@ -270,12 +239,28 @@ async def _agent_checks() -> list[tuple[str, bool]]:
             expected = {"chart": case["chart"]}
         ctx = RentalContext(account_id="eval", profile={}, user_message=case["question"])
         CURRENT.set(ctx)
-        result = await Runner.run(agent, case["question"], context=ctx, max_turns=8)
-        blob = json.dumps(result.to_input_list() if hasattr(result, "to_input_list") else {}, default=str)
-        blob += "\n" + str(result.final_output or "")
-        hit = _hit_text(blob, expected)
-        print(f"{'ok' if hit else 'miss'}  agent {case['id']}")
-        _publish(case, expected, hit, str(result.final_output or "")[:500])
+        try:
+            item_id = observe.upsert_gold_item(case["id"], case["question"], expected)
+        except Exception as exc:
+            item_id = None
+            print(f"  langfuse: {type(exc).__name__}: {exc}")
+        with observe.begin_turn(
+            "eval",
+            None,
+            case["question"],
+            feature="sql-eval",
+            tags=["sql-eval"],
+            environment="experiment",
+            experiment_item_id=item_id,
+            expected_output=expected,
+        ) as trace:
+            result = await Runner.run(agent, case["question"], context=ctx, max_turns=8)
+            blob = json.dumps(result.to_input_list() if hasattr(result, "to_input_list") else {}, default=str)
+            blob += "\n" + str(result.final_output or "")
+            hit = _hit_text(blob, expected)
+            print(f"{'ok' if hit else 'miss'}  agent {case['id']}")
+            trace.score("sql_expected_hit", 1 if hit else 0, case["id"])
+            trace.finish(str(result.final_output or ""))
         results.append((case["id"], hit))
     return results
 
@@ -284,6 +269,10 @@ def main() -> int:
     parser = argparse.ArgumentParser(description="Score gold rental questions.")
     parser.add_argument("--agent", action="store_true", help="Also run the chat agent.")
     args = parser.parse_args()
+    observe.prepare_experiment(
+        DATASET,
+        "Gold rental questions for SQL, charts, and commute answers.",
+    )
     results = _listing_checks() + _chart_checks() + _commute_check()
     if args.agent:
         results.extend(asyncio.run(_agent_checks()))

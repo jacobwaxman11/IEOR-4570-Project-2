@@ -19,4 +19,5 @@ dependencies = [
     "openai-agents[litellm]>=0.23",
     "google-cloud-bigquery>=3.45.2",
     "langfuse>=4.18.0",
+    "openinference-instrumentation-openai-agents>=2.8.7",
 ]
