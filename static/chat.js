@@ -224,6 +224,14 @@ function money(value) {
     return `$${Number(value).toLocaleString("en-US")}`;
 }
 
+function shortMoney(value) {
+    const number = Number(value);
+    if (!Number.isFinite(number)) return "Listing";
+    const thousands = number / 1000;
+    const digits = thousands >= 10 || Math.abs(thousands - Math.round(thousands)) < 0.05 ? 0 : 1;
+    return `$${thousands.toFixed(digits)}k`;
+}
+
 function countLabel(value, singular, plural) {
     if (value == null) return null;
     const number = Number(value);
@@ -306,10 +314,11 @@ function viewLink(listing) {
 function heartButton(listing) {
     const button = document.createElement("button");
     button.type = "button";
-    button.className = listing.favorited ? "heart on" : "heart";
+    const on = savedIds().has(listing.listing_id);
+    button.className = on ? "heart on" : "heart";
     button.dataset.listing = listing.listing_id;
-    button.setAttribute("aria-pressed", listing.favorited ? "true" : "false");
-    button.setAttribute("aria-label", listing.favorited ? "Remove saved listing" : "Save listing");
+    button.setAttribute("aria-pressed", on ? "true" : "false");
+    button.setAttribute("aria-label", on ? "Remove saved listing" : "Save listing");
     button.innerHTML = HEART;
     button.addEventListener("click", (event) => {
         event.preventDefault();
@@ -318,6 +327,14 @@ function heartButton(listing) {
         toggleFavorite(listing.listing_id, !saved, listing);
     });
     return button;
+}
+
+function listingActions(listing, className) {
+    const actions = el("div", className || "listing-actions");
+    const view = viewLink(listing);
+    if (view) actions.append(view);
+    actions.append(heartButton(listing));
+    return actions;
 }
 
 function openLink(listing, className) {
@@ -341,11 +358,7 @@ function gridCard(listing) {
     body.append(el("p", "building", listing.building || "Listing"));
     body.append(el("p", "meta", metaLine(listing)));
     open.append(body);
-    const actions = el("div", "card-actions");
-    const view = viewLink(listing);
-    if (view) actions.append(view);
-    actions.append(heartButton(listing));
-    card.append(open, actions);
+    card.append(open, listingActions(listing, "card-actions"));
     return card;
 }
 
@@ -358,11 +371,7 @@ function featureCard(listing) {
     body.append(el("p", "building", listing.building || "Listing"));
     body.append(el("p", "meta", metaLine(listing)));
     if (listing.description) body.append(el("p", "desc", listing.description));
-    const actions = el("div", "feature-actions");
-    const view = viewLink(listing);
-    if (view) actions.append(view);
-    actions.append(heartButton(listing));
-    body.append(actions);
+    body.append(listingActions(listing, "feature-actions"));
     card.append(body);
     return card;
 }
@@ -383,12 +392,7 @@ function savedRow(listing) {
     }
     text.append(el("p", "meta", bits.filter(Boolean).join(" · ")));
     open.append(text);
-    const remove = document.createElement("button");
-    remove.type = "button";
-    remove.className = "btn btn-quiet";
-    remove.textContent = "Remove";
-    remove.addEventListener("click", () => toggleFavorite(listing.listing_id, false));
-    row.append(open, remove);
+    row.append(open, listingActions(listing, "saved-actions"));
     return row;
 }
 
@@ -698,7 +702,199 @@ function rentColor(value, min, max) {
     return `hsl(${Math.round(140 - t * 140)} 42% 38%)`;
 }
 
-function appendMap(section, map) {
+function normName(value) {
+    return String(value || "").trim().toLowerCase();
+}
+
+let boundaryLoad = null;
+function loadBoundaries() {
+    if (!boundaryLoad) {
+        boundaryLoad = fetch("/static/neighborhoods.geojson")
+            .then((response) => (response.ok ? response.json() : null))
+            .catch(() => null);
+    }
+    return boundaryLoad;
+}
+
+function listingForPin(pin, listings) {
+    if (pin.listing) return pin.listing;
+    if (!pin.listing_id || !listings) return null;
+    return listings.find((listing) => listing.listing_id === pin.listing_id) || null;
+}
+
+function listingPopup(listing) {
+    const box = el("div", "pin-card");
+    if (listing.image) {
+        const img = document.createElement("img");
+        img.src = listing.image;
+        img.alt = "";
+        box.append(img);
+    }
+    box.append(el("p", "rent", money(listing.rent)));
+    box.append(el("p", "building", listing.building || listing.street || "Listing"));
+    const meta = metaLine(listing);
+    if (meta) box.append(el("p", "meta", meta));
+    box.append(listingActions(listing, "pin-actions"));
+    return box;
+}
+
+function squareRing(lat, lng, meters) {
+    const dLat = meters / 111000;
+    const dLng = meters / 85000;
+    return [
+        { lat: lat - dLat, lng: lng - dLng },
+        { lat: lat - dLat, lng: lng + dLng },
+        { lat: lat + dLat, lng: lng + dLng },
+        { lat: lat + dLat, lng: lng - dLng },
+    ];
+}
+
+function renderMap(canvas, map, listings) {
+    const pins = map.pins || [];
+    const circles = map.circles || [];
+    const routes = map.routes || [];
+    const first = pins[0] || circles[0] || { lat: 40.75, lng: -73.98 };
+    const view = new google.maps.Map(canvas, {
+        center: { lat: Number(first.lat), lng: Number(first.lng) },
+        zoom: circles.length ? 12 : 13,
+        mapTypeControl: false,
+        streetViewControl: false,
+        clickableIcons: false,
+    });
+    const info = new google.maps.InfoWindow({ maxWidth: 280 });
+    const bounds = new google.maps.LatLngBounds();
+    const openInfo = (position, node) => {
+        info.setContent(node);
+        info.setPosition(position);
+        info.open(view);
+    };
+
+    pins.forEach((pin) => {
+        const position = { lat: Number(pin.lat), lng: Number(pin.lng) };
+        if (!Number.isFinite(position.lat) || !Number.isFinite(position.lng)) return;
+        bounds.extend(position);
+        const listing = listingForPin(pin, listings);
+        if (listing) {
+            const overlay = new google.maps.OverlayView();
+            const latLng = new google.maps.LatLng(position.lat, position.lng);
+            overlay.onAdd = function onAdd() {
+                const button = document.createElement("button");
+                button.type = "button";
+                button.className = "price-pin";
+                button.textContent = listing.rent != null ? shortMoney(listing.rent) : "Listing";
+                button.setAttribute("aria-label", `${listing.building || "Listing"}, ${money(listing.rent)}`);
+                button.addEventListener("click", (event) => {
+                    event.preventDefault();
+                    event.stopPropagation();
+                    openInfo(latLng, listingPopup(listing));
+                });
+                this.button = button;
+                this.getPanes().overlayMouseTarget.appendChild(button);
+            };
+            overlay.draw = function draw() {
+                const point = this.getProjection().fromLatLngToDivPixel(latLng);
+                if (!point || !this.button) return;
+                this.button.style.left = `${point.x}px`;
+                this.button.style.top = `${point.y}px`;
+            };
+            overlay.onRemove = function onRemove() {
+                if (this.button) this.button.remove();
+                this.button = null;
+            };
+            overlay.setMap(view);
+            return;
+        }
+        const marker = new google.maps.Marker({ map: view, position, title: pin.label || "" });
+        marker.addListener("click", () => {
+            const node = el("div", "pin-card");
+            node.append(el("p", "building", pin.label || "Place"));
+            openInfo(position, node);
+        });
+    });
+
+    routes.forEach((route) => {
+        if (!route.polyline) return;
+        const path = decodePolyline(route.polyline);
+        path.forEach((point) => bounds.extend(point));
+        new google.maps.Polyline({ map: view, path, strokeColor: "#234737", strokeWeight: 4 });
+    });
+
+    const finish = () => {
+        if (!bounds.isEmpty()) view.fitBounds(bounds, circles.length ? 24 : 48);
+    };
+
+    if (!circles.length) {
+        finish();
+        return view;
+    }
+
+    const values = circles.map((point) => Number(point.value) || 0);
+    const min = Math.min(...values);
+    const max = Math.max(...values);
+    const paint = (point, paths) => {
+        const color = rentColor(point.value, min, max);
+        const shape = new google.maps.Polygon({
+            map: view,
+            paths,
+            strokeColor: "#1b1914",
+            strokeOpacity: 0.9,
+            strokeWeight: 1.5,
+            fillColor: color,
+            fillOpacity: 0.72,
+        });
+        paths.forEach((ring) => ring.forEach((coord) => bounds.extend(coord)));
+        shape.addListener("click", (event) => {
+            const node = el("div", "pin-card");
+            node.append(el("p", "building", point.label || "Neighborhood"));
+            node.append(el("p", "rent", `${moneyTick(point.value)} average`));
+            openInfo(event.latLng, node);
+        });
+    };
+
+    loadBoundaries().then((data) => {
+        const byName = new Map((data?.features || []).map((feature) => [normName(feature.properties?.name), feature]));
+        const ranked = circles
+            .map((point) => ({ point, feature: byName.get(normName(point.label)) }))
+            .sort((a, b) => (Number(b.feature?.properties?.area) || 0) - (Number(a.feature?.properties?.area) || 0));
+        ranked.forEach(({ point, feature }) => {
+            const geometry = feature?.geometry;
+            if (geometry && (geometry.type === "Polygon" || geometry.type === "MultiPolygon")) {
+                const polygons = geometry.type === "Polygon" ? [geometry.coordinates] : geometry.coordinates;
+                polygons.forEach((rings) => {
+                    const paths = rings.map((ring) => ring.map(([lng, lat]) => ({ lat: Number(lat), lng: Number(lng) })));
+                    paint(point, paths);
+                });
+            } else if (point.lat != null && point.lng != null) {
+                paint(point, [squareRing(Number(point.lat), Number(point.lng), 380)]);
+            } else {
+                return;
+            }
+            if (point.lat == null || point.lng == null) return;
+            const position = { lat: Number(point.lat), lng: Number(point.lng) };
+            bounds.extend(position);
+            new google.maps.Marker({
+                map: view,
+                position,
+                clickable: false,
+                icon: { path: google.maps.SymbolPath.CIRCLE, scale: 0 },
+                label: {
+                    text: point.label || "",
+                    color: "#1b1914",
+                    fontSize: "11px",
+                    fontWeight: "600",
+                },
+            });
+        });
+        finish();
+    });
+    return view;
+}
+
+function mapUnavailable(canvas) {
+    canvas.replaceWith(el("p", "meta", "Map unavailable. Set GOOGLE_MAPS_API_KEY and allow this page's origin."));
+}
+
+function appendMap(section, map, listings) {
     if (!map) return;
     const pins = map.pins || [];
     const circles = map.circles || [];
@@ -707,58 +903,91 @@ function appendMap(section, map) {
     const block = el("div", "map-block");
     const title = circles.length ? "Average rent by neighborhood" : routes.length ? "Commute" : "Map";
     block.append(el("p", "map-title", title));
-    const canvas = el("div", "map-canvas");
+    const canvas = el("div", circles.length ? "map-canvas map-tall" : "map-canvas");
     block.append(canvas);
     section.append(block);
     loadMaps().then((ready) => {
         if (!ready || !window.google) {
-            canvas.replaceWith(el("p", "meta", "Map unavailable. Set GOOGLE_MAPS_API_KEY and allow this page's origin."));
+            mapUnavailable(canvas);
             return;
         }
-        const first = pins[0] || circles[0] || { lat: 40.75, lng: -73.98 };
-        const view = new google.maps.Map(canvas, {
-            center: { lat: Number(first.lat), lng: Number(first.lng) },
-            zoom: circles.length ? 12 : 13,
-            mapTypeControl: false,
-            streetViewControl: false,
-        });
-        const bounds = new google.maps.LatLngBounds();
-        pins.forEach((pin) => {
-            const position = { lat: Number(pin.lat), lng: Number(pin.lng) };
-            bounds.extend(position);
-            new google.maps.Marker({ map: view, position, title: pin.label || "" });
-        });
-        if (circles.length) {
-            const values = circles.map((point) => Number(point.value) || 0);
-            const min = Math.min(...values);
-            const max = Math.max(...values);
-            circles.forEach((point) => {
-                const position = { lat: Number(point.lat), lng: Number(point.lng) };
-                bounds.extend(position);
-                new google.maps.Circle({
-                    map: view,
-                    center: position,
-                    radius: 450,
-                    strokeWeight: 0,
-                    fillColor: rentColor(point.value, min, max),
-                    fillOpacity: 0.75,
-                });
-                new google.maps.Marker({
-                    map: view,
-                    position,
-                    label: { text: point.label || "", fontSize: "11px" },
-                    icon: { path: google.maps.SymbolPath.CIRCLE, scale: 0 },
-                });
-            });
-        }
-        routes.forEach((route) => {
-            if (!route.polyline) return;
-            const path = decodePolyline(route.polyline);
-            path.forEach((point) => bounds.extend(point));
-            new google.maps.Polyline({ map: view, path, strokeColor: "#234737", strokeWeight: 4 });
-        });
-        if (!bounds.isEmpty()) view.fitBounds(bounds, 32);
+        renderMap(canvas, map, listings || []);
     });
+}
+
+function attachListingToggle(section, listings, mapPayload) {
+    if (!listings || listings.length < 2) return false;
+    const bar = el("div", "view-toggle");
+    bar.setAttribute("role", "group");
+    bar.setAttribute("aria-label", "Listing view");
+    const listBtn = document.createElement("button");
+    listBtn.type = "button";
+    listBtn.textContent = "List";
+    listBtn.setAttribute("aria-pressed", "true");
+    const mapBtn = document.createElement("button");
+    mapBtn.type = "button";
+    mapBtn.textContent = "Map";
+    mapBtn.setAttribute("aria-pressed", "false");
+    bar.append(listBtn, mapBtn);
+
+    const host = el("div", "map-block listing-map");
+    host.hidden = true;
+    const canvas = el("div", "map-canvas map-tall");
+    host.append(canvas);
+
+    const anchor = section.querySelector(".result-split, .answer, .cards, .feature");
+    if (anchor) {
+        anchor.before(bar);
+        anchor.after(host);
+    } else {
+        section.append(bar, host);
+    }
+
+    let drawn = false;
+    let mapView = null;
+    const show = (mode) => {
+        const mapMode = mode === "map";
+        section.classList.toggle("mode-map", mapMode);
+        host.hidden = !mapMode;
+        listBtn.setAttribute("aria-pressed", mapMode ? "false" : "true");
+        mapBtn.setAttribute("aria-pressed", mapMode ? "true" : "false");
+        if (!mapMode) return;
+        if (!drawn) {
+            drawn = true;
+            const located = listings.filter((listing) => listing.lat != null && listing.lng != null);
+            const pins = located.length
+                ? located.map((listing) => ({
+                    label: listing.building || listing.street || "Listing",
+                    lat: listing.lat,
+                    lng: listing.lng,
+                    kind: "listing",
+                    listing_id: listing.listing_id,
+                    listing,
+                }))
+                : (mapPayload?.pins || []).filter((pin) => pin.kind === "listing" || pin.listing_id);
+            const places = (mapPayload?.pins || []).filter((pin) => pin.kind === "place");
+            loadMaps().then((ready) => {
+                if (!ready || !window.google) {
+                    mapUnavailable(canvas);
+                    return;
+                }
+                if (!pins.length && !places.length && !(mapPayload?.routes || []).length) {
+                    canvas.replaceWith(el("p", "meta", "These listings have no coordinates to map."));
+                    return;
+                }
+                mapView = renderMap(canvas, {
+                    pins: [...pins, ...places],
+                    circles: [],
+                    routes: mapPayload?.routes || [],
+                }, listings);
+            });
+            return;
+        }
+        if (mapView && window.google) google.maps.event.trigger(mapView, "resize");
+    };
+    listBtn.addEventListener("click", () => show("list"));
+    mapBtn.addEventListener("click", () => show("map"));
+    return true;
 }
 
 function appendFollowups(section, prompts) {
@@ -776,8 +1005,13 @@ function appendFollowups(section, prompts) {
 }
 
 function finishTurn(section, turn) {
+    const listings = withSaved(turn.listings);
+    const toggled = attachListingToggle(section, listings, turn.map);
     appendCharts(section, turn.charts);
-    appendMap(section, turn.map);
+    if (!toggled) appendMap(section, turn.map, listings);
+    else if ((turn.map?.circles || []).length) {
+        appendMap(section, { pins: [], circles: turn.map.circles, routes: [] }, listings);
+    }
     appendFollowups(section, turn.follow_ups);
     return section;
 }

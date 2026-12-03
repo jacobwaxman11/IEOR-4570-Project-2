@@ -202,7 +202,7 @@ def _cards(ids: list[str], saved: set[str] | None = None) -> list[dict]:
         _rentals,
             f"""
             SELECT l.listing_id, l.name AS building, l.street, l.unit, l.neighborhood,
-                   l.beds, l.baths, l.sqft, l.rent, l.url, l.listing_status,
+                   l.beds, l.baths, l.sqft, l.rent, l.url,
                    l.lat, l.lng, l.description, r.deal_score, i.image_url
             FROM listings l
             LEFT JOIN regression_results r ON r.listing_id = l.listing_id
@@ -225,8 +225,7 @@ def _cards(ids: list[str], saved: set[str] | None = None) -> list[dict]:
         row = by_id.get(listing_id)
         if row is None:
             continue
-        status = row["listing_status"]
-        link = row["url"] if row["url"] and status in (None, "", "ACTIVE") else None
+        link = row["url"] or None
         cards.append({
             "listing_id": listing_id,
             "building": row["building"],

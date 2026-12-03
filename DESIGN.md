@@ -13,7 +13,9 @@ Additionally, the agent has the below features:
 
 ## Evaluations
 
-langfuse
+Langfuse is used for evaluations on Text2SQL query generations and tool calls. When the agent calls run_sql, that retriever span gets five scores: the statement was read-only, it executed, it kept the active-listing filter, the neighborhood and amenity values exist in the catalog, and how many rows came back.
+
+
 
 ## Token cost
 

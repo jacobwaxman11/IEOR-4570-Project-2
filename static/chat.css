@@ -429,11 +429,12 @@ button, textarea, select { font: inherit; color: inherit; }
 .building { margin: 6px 0 0; font-weight: 600; }
 .meta, .unit { margin: 4px 0 0; color: var(--muted); font-size: 14px; }
 
-.card-actions, .feature-actions {
+.card-actions, .feature-actions, .listing-actions, .pin-actions, .saved-actions {
     display: flex;
     align-items: center;
     justify-content: space-between;
     gap: 8px;
+    flex-wrap: wrap;
 }
 
 .card-actions { grid-area: actions; padding: 8px 12px 10px; }
@@ -463,6 +464,7 @@ button, textarea, select { font: inherit; color: inherit; }
 .saved {
     display: flex;
     align-items: center;
+    flex-wrap: wrap;
     gap: 8px;
     padding: 8px;
 }
@@ -491,6 +493,8 @@ button, textarea, select { font: inherit; color: inherit; }
 }
 .saved .building { font-size: 13px; }
 .saved .meta { font-size: 12px; }
+.saved-actions { flex: none; }
+.saved-actions .btn { padding: 6px 8px; font-size: 12px; }
 
 .tools-live, .tools-fold {
     border: 1px solid var(--line);
@@ -755,6 +759,86 @@ textarea {
     background: var(--photo);
     border: 1px solid var(--line);
 }
+
+.map-canvas.map-tall { height: 460px; }
+
+.view-toggle {
+    display: inline-flex;
+    align-self: flex-start;
+    margin: 0 0 12px;
+    border: 1px solid var(--line);
+    border-radius: 8px;
+    overflow: hidden;
+    background: var(--panel);
+}
+
+.view-toggle button {
+    border: 0;
+    background: transparent;
+    padding: 7px 14px;
+    cursor: pointer;
+}
+
+.view-toggle button + button { border-left: 1px solid var(--line); }
+
+.view-toggle button[aria-pressed="true"] {
+    background: var(--accent);
+    color: var(--accent-ink);
+}
+
+.turn.mode-map .cards,
+.turn.mode-map .feature,
+.turn.mode-map .unit-line { display: none; }
+
+.turn.mode-map .result-split { grid-template-columns: minmax(0, 1fr); }
+
+.price-pin {
+    position: absolute;
+    transform: translate(-50%, -100%);
+    margin-top: -6px;
+    border: 0;
+    border-radius: 999px;
+    padding: 4px 8px;
+    background: var(--accent);
+    color: var(--accent-ink);
+    font-size: 12px;
+    font-weight: 600;
+    line-height: 1.2;
+    white-space: nowrap;
+    cursor: pointer;
+    box-shadow: 0 1px 3px rgba(27, 25, 20, 0.28);
+}
+
+.price-pin::after {
+    content: "";
+    position: absolute;
+    left: 50%;
+    bottom: -5px;
+    transform: translateX(-50%);
+    border-left: 5px solid transparent;
+    border-right: 5px solid transparent;
+    border-top: 5px solid var(--accent);
+}
+
+.pin-card {
+    width: 220px;
+    color: var(--ink);
+    font-family: var(--sans);
+}
+
+.pin-card img {
+    display: block;
+    width: 100%;
+    height: 112px;
+    object-fit: cover;
+    border-radius: 8px;
+    margin-bottom: 8px;
+}
+
+.pin-card .rent { font-size: 22px; }
+.pin-card .building { margin-top: 4px; }
+.pin-actions { margin-top: 8px; }
+.pin-actions .btn { padding: 6px 10px; font-size: 13px; }
 
 .followups { display: flex; flex-wrap: wrap; gap: 8px; }
 
