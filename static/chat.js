@@ -709,7 +709,7 @@ function normName(value) {
 let boundaryLoad = null;
 function loadBoundaries() {
     if (!boundaryLoad) {
-        boundaryLoad = fetch("/static/neighborhoods.geojson")
+        boundaryLoad = fetch("/static/neighborhoods.geojson?v=4")
             .then((response) => (response.ok ? response.json() : null))
             .catch(() => null);
     }
@@ -836,9 +836,9 @@ function renderMap(canvas, map, listings) {
         const shape = new google.maps.Polygon({
             map: view,
             paths,
-            strokeColor: "#1b1914",
-            strokeOpacity: 0.9,
-            strokeWeight: 1.5,
+            strokeColor: "#243028",
+            strokeOpacity: 0.85,
+            strokeWeight: 1.25,
             fillColor: color,
             fillOpacity: 0.72,
         });
