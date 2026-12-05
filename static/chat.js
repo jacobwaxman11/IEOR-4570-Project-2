@@ -935,7 +935,7 @@ function attachListingToggle(section, listings, mapPayload) {
     const canvas = el("div", "map-canvas map-tall");
     host.append(canvas);
 
-    const anchor = section.querySelector(".result-split, .answer, .cards, .feature");
+    const anchor = section.querySelector(".result-split, .result-stack, .answer, .cards, .feature");
     if (anchor) {
         anchor.before(bar);
         anchor.after(host);
@@ -1040,6 +1040,14 @@ function renderApproval(section, event) {
     section.append(box);
 }
 
+const GALLERY_AT = 3;
+
+function listingGallery(listings) {
+    const grid = el("div", "cards cards-grid");
+    listings.forEach((listing) => grid.append(gridCard(listing)));
+    return grid;
+}
+
 function renderTurn(turn) {
     const section = el("article", "turn");
     if (turn.user) section.append(el("p", "user", turn.user));
@@ -1061,7 +1069,8 @@ function renderTurn(turn) {
     if (inline.size) {
         section.append(answer);
         const rest = listings.filter((listing) => !inline.has(listing.listing_id));
-        if (rest.length > 1) {
+        if (rest.length >= GALLERY_AT) section.append(listingGallery(rest));
+        else if (rest.length > 1) {
             const row = el("div", "cards cards-inline");
             rest.forEach((listing) => row.append(gridCard(listing)));
             section.append(row);
@@ -1070,7 +1079,12 @@ function renderTurn(turn) {
         }
         return finishTurn(section, turn);
     }
-    if ((turn.display === "grid" || turn.display === "paired") && listings.length) {
+    if ((turn.display === "grid" || turn.display === "paired") && listings.length >= GALLERY_AT) {
+        const stack = el("div", "result-stack");
+        if (answer) stack.append(answer);
+        stack.append(listingGallery(listings));
+        section.append(stack);
+    } else if ((turn.display === "grid" || turn.display === "paired") && listings.length) {
         const split = el("div", "result-split");
         if (answer) split.append(answer);
         const grid = el("div", "cards");

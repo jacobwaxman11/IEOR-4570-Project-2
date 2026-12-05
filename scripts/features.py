@@ -30,6 +30,11 @@ Usage from the CLI (applies all transforms, fits an out-of-fold ridge on
     uv run features.py
     uv run features.py --output features.csv
 
+The CLI also prints the out-of-fold R² and adjusted R² on log rent, the
+dollar R², MAE, and median absolute error, the coefficient of every
+feature, the strongest correlations with log rent, and the strongest
+correlations between features.
+
 Tables written to ``--db``:
 
     regression_features  — one row per scored listing: listing_id, log_rent,
@@ -355,6 +360,22 @@ def _feature_matrix(df: pd.DataFrame) -> tuple[np.ndarray, np.ndarray]:
     return X, y
 
 
+def _ridge_beta(Z_train: np.ndarray, y_train: np.ndarray, alpha: float) -> np.ndarray:
+    """Ridge coefficients on already-standardized predictors. ``beta[0]`` is
+    the unpenalized intercept; ``beta[1:]`` are slope coefficients."""
+    n, p = Z_train.shape
+    A = np.empty((p + 1, p + 1), dtype=float)
+    A[0, 0] = n
+    A[0, 1:] = Z_train.sum(axis=0)
+    A[1:, 0] = A[0, 1:]
+    A[1:, 1:] = Z_train.T @ Z_train + alpha * np.eye(p)
+
+    rhs = np.empty(p + 1, dtype=float)
+    rhs[0] = y_train.sum()
+    rhs[1:] = Z_train.T @ y_train
+    return np.linalg.solve(A, rhs)
+
+
 def _ridge_predict_fold(
     X_train: np.ndarray,
     y_train: np.ndarray,
@@ -367,18 +388,7 @@ def _ridge_predict_fold(
     sigma = np.where(sigma < 1e-12, 1.0, sigma)
     Z_train = (X_train - mu) / sigma
     Z_test = (X_test - mu) / sigma
-
-    n, p = Z_train.shape
-    A = np.empty((p + 1, p + 1), dtype=float)
-    A[0, 0] = n
-    A[0, 1:] = Z_train.sum(axis=0)
-    A[1:, 0] = A[0, 1:]
-    A[1:, 1:] = Z_train.T @ Z_train + alpha * np.eye(p)
-
-    rhs = np.empty(p + 1, dtype=float)
-    rhs[0] = y_train.sum()
-    rhs[1:] = Z_train.T @ y_train
-    beta = np.linalg.solve(A, rhs)
+    beta = _ridge_beta(Z_train, y_train, alpha)
     return beta[0] + Z_test @ beta[1:]
 
 
@@ -529,6 +539,150 @@ def run_regression(
 
 # ── CLI ──────────────────────────────────────────────────────────────────────
 
+# How many associations to print. Coefficients are always printed in full.
+_CORR_WITH_TARGET = 15
+_CORR_BETWEEN_FEATURES = 10
+
+
+def _feature_names(df: pd.DataFrame) -> list[str]:
+    return [c for c in df.columns if c not in ("listing_id", "log_rent")]
+
+
+def _r_squared(y: np.ndarray, yhat: np.ndarray) -> float:
+    ss_tot = float(np.sum((y - np.mean(y)) ** 2))
+    if ss_tot <= 0:
+        return float("nan")
+    ss_res = float(np.sum((y - yhat) ** 2))
+    return 1.0 - ss_res / ss_tot
+
+
+def _adjusted_r_squared(r2: float, n: int, p: int) -> float:
+    """Classical adjustment. Applied here to the out-of-fold R², so it
+    penalizes predictor count without treating the fit as in-sample."""
+    dof = n - p - 1
+    if dof <= 0 or not np.isfinite(r2):
+        return float("nan")
+    return 1.0 - (1.0 - r2) * (n - 1) / dof
+
+
+def _fmt_r2(value: float) -> str:
+    if not np.isfinite(value):
+        return "n/a"
+    return f"{value:.3f}"
+
+
+def _fmt_pct(delta_log: float) -> str:
+    """Percent change in rent implied by a change in log rent."""
+    if not np.isfinite(delta_log):
+        return f"{'—':>8}"
+    return f"{100.0 * (np.exp(delta_log) - 1.0):+7.2f}%"
+
+
+def _print_coefficients(
+    names: list[str],
+    coef: np.ndarray,
+    sigma: np.ndarray,
+    alpha: float,
+    intercept: float,
+) -> None:
+    """Full-sample standardized coefficients, largest magnitude first.
+
+    ``coef`` is the change in log rent per 1 SD. Dividing by ``sigma``
+    puts the same effect on the original feature scale.
+    """
+    per_unit = np.full(len(coef), np.nan)
+    ok = sigma >= 1e-12
+    per_unit[ok] = coef[ok] / sigma[ok]
+    order = sorted(range(len(names)), key=lambda i: (-abs(float(coef[i])), names[i]))
+    width = max([len("feature"), *(len(name) for name in names)])
+
+    print(
+        f"\nCoefficients (full-sample ridge, standardized predictors, "
+        f"alpha {alpha:g})"
+    )
+    print(f"  intercept {intercept:.4f}")
+    print("  coef is Δ log rent per 1 SD. % / unit is the rent change for +1 on the raw feature.")
+    print(f"  {'feature':<{width}}  {'coef':>8}  {'% / 1 SD':>8}  {'% / unit':>8}")
+    for i in order:
+        print(
+            f"  {names[i]:<{width}}  {coef[i]:+8.4f}  "
+            f"{_fmt_pct(float(coef[i]))}  {_fmt_pct(float(per_unit[i]))}"
+        )
+
+
+def _print_correlations(df: pd.DataFrame, names: list[str]) -> None:
+    """Strongest Pearson correlations with log rent, then between features."""
+    std = df[names].std(axis=0)
+    varying = [c for c in names if float(std[c]) > 1e-12]
+    if not varying:
+        print("\nFeature correlations: every predictor is constant")
+        return
+
+    corr = df[varying + ["log_rent"]].corr()
+    with_y = corr["log_rent"].drop(labels=["log_rent"]).dropna()
+    with_y = with_y.reindex(with_y.abs().sort_values(ascending=False).index)
+    width = max(len(c) for c in varying)
+    n_target = min(_CORR_WITH_TARGET, len(with_y))
+
+    print(f"\nHighest correlations with log_rent (top {n_target} of {len(with_y)})")
+    for name, r in with_y.head(n_target).items():
+        print(f"  {name:<{width}}  {r:+.3f}")
+
+    cols = list(varying)
+    mat = corr.loc[cols, cols].to_numpy()
+    pairs: list[tuple[float, float, str, str]] = []
+    for i in range(len(cols)):
+        for j in range(i + 1, len(cols)):
+            r = float(mat[i, j])
+            if np.isfinite(r):
+                pairs.append((abs(r), r, cols[i], cols[j]))
+    pairs.sort(key=lambda item: (-item[0], item[2], item[3]))
+    n_pairs = min(_CORR_BETWEEN_FEATURES, len(pairs))
+    print(f"\nHighest correlations between features (top {n_pairs})")
+    for _, r, left, right in pairs[:n_pairs]:
+        print(f"  {left:<{width}}  {right:<{width}}  {r:+.3f}")
+
+
+def _print_regression_analysis(df: pd.DataFrame, results: pd.DataFrame) -> None:
+    """Fit metrics from the out-of-fold ridge, plus full-sample coefficients.
+
+    Dollar errors use the rounded rents stored on ``results``. R² on log
+    rent uses the unrounded out-of-fold predictions. Coefficients come from
+    one ridge at the selected alpha fit on every row, which is the model
+    whose penalties the standardized coefficients describe. Out-of-fold
+    predictions stay the source of the error metrics, because a listing is
+    never scored by a model that trained on it.
+    """
+    names = _feature_names(df)
+    X, y = _feature_matrix(df)
+    alpha, log_pred, folds = _select_ridge(X, y, _RIDGE_FOLDS)
+
+    ordered = results.set_index("listing_id").loc[df["listing_id"].to_numpy()]
+    actual = ordered["actual_rent"].to_numpy(dtype=float)
+    predicted = ordered["predicted_rent"].to_numpy(dtype=float)
+    abs_err = np.abs(predicted - actual)
+
+    n, p = X.shape
+    r2 = _r_squared(y, log_pred)
+    adj = _adjusted_r_squared(r2, n, p)
+    r2_dollar = _r_squared(actual, predicted)
+
+    print(
+        f"\nOut-of-fold fit ({folds} folds, alpha {alpha:g}, n={n}, p={p})"
+    )
+    print(f"  log rent   R² {_fmt_r2(r2)}    Adj R² {_fmt_r2(adj)}")
+    print(
+        f"  dollars    R² {_fmt_r2(r2_dollar)}    "
+        f"MAE ${abs_err.mean():,.0f}    median |error| ${np.median(abs_err):,.0f}"
+    )
+
+    mu = X.mean(axis=0)
+    sigma = X.std(axis=0)
+    safe = np.where(sigma < 1e-12, 1.0, sigma)
+    beta = _ridge_beta((X - mu) / safe, y, alpha)
+    _print_coefficients(names, beta[1:], sigma, alpha, float(beta[0]))
+    _print_correlations(df, names)
+
 
 def _summary(df: pd.DataFrame) -> None:
     n_amen = sum(1 for c in df.columns if c.startswith("amen_"))
@@ -555,19 +709,20 @@ def _save(df: pd.DataFrame, path: Path) -> None:
     print(f"Saved to {path}")
 
 
-def _summary_results(results: pd.DataFrame, db_path: str) -> None:
-    err = (results["predicted_rent"] - results["actual_rent"]).abs()
+def _summary_results(
+    df: pd.DataFrame, results: pd.DataFrame, db_path: str
+) -> None:
     print(f"\nWrote regression_features and regression_results to {db_path}")
     print(f"  model: {results['model'].iloc[0]}")
     print(f"  listings scored: {len(results)}")
-    print(f"  MAE ${err.mean():,.0f}   median |error| ${err.median():,.0f}")
-    print("  best deals (deal_score, percent_discount, actual → predicted):")
+    _print_regression_analysis(df, results)
+    print("\nBest deals (deal_score, percent_discount, actual → predicted):")
     top = results.sort_values(
         ["deal_score", "percent_discount"], ascending=False
     ).head(5)
     for row in top.itertuples(index=False):
         print(
-            f"    {row.deal_score:4.1f}   {row.percent_discount:+6.1f}%   "
+            f"  {row.deal_score:4.1f}   {row.percent_discount:+6.1f}%   "
             f"${row.actual_rent:,.0f} → ${row.predicted_rent:,.0f}   {row.listing_id}"
         )
 
@@ -590,7 +745,7 @@ def main() -> int:
     )
 
     _summary(df)
-    _summary_results(results, args.db)
+    _summary_results(df, results, args.db)
 
     if args.output:
         _save(df, Path(args.output))

@@ -370,6 +370,42 @@ button, textarea, select { font: inherit; color: inherit; }
 
 .cards-inline .card { flex: 1 1 280px; }
 
+.result-stack {
+    display: flex;
+    flex-direction: column;
+    gap: 18px;
+}
+
+.cards.cards-grid {
+    display: grid;
+    grid-template-columns: repeat(auto-fill, minmax(260px, 1fr));
+    gap: 14px;
+}
+
+.cards.cards-grid .card {
+    display: flex;
+    flex-direction: column;
+    min-width: 0;
+}
+
+.cards.cards-grid .card-open {
+    display: flex;
+    flex-direction: column;
+    flex: 1;
+    min-width: 0;
+}
+
+.cards.cards-grid .card .photo {
+    aspect-ratio: 4 / 3;
+    height: auto;
+    min-height: 0;
+}
+
+.cards.cards-grid .card-body { flex: 1; }
+
+.cards.cards-grid .card .building,
+.cards.cards-grid .card .meta { overflow-wrap: normal; }
+
 .card, .feature, .saved {
     background: var(--panel);
     border: 1px solid var(--line);
