@@ -1039,8 +1039,8 @@ def _resolve_neighborhood(name: str) -> str:
     if alias:
         raise ToolError(
             f"'{cleaned}' covers more than one neighborhood: {', '.join(alias)}. "
-            "search_listings takes one neighborhood. Call it once per neighborhood, "
-            "or filter SQL with those names."
+            "This tool takes one stored neighborhood. Pass one of those names, "
+            "or use search_listings or get_deals, which accept the area name."
         )
     raise ToolError(
         f"No neighborhood '{cleaned}'. Valid neighborhoods: {', '.join(neighborhoods)}."
@@ -1222,8 +1222,14 @@ def search_listings(
     Use this when the user wants units that have specific amenities, such as a doorman
     and an elevator. A listing must have every amenity named here.
 
+    'UES' and 'Upper East Side' cover Carnegie Hill, Lenox Hill, Yorkville, and
+    Sutton Place. 'UWS' and 'Upper West Side' cover Upper West Side, Lincoln Square,
+    Manhattan Valley, and Morningside Heights. Several names can be comma-separated,
+    as in 'Chelsea, Hell's Kitchen'. Pass the area name once. Do not split it into
+    separate calls.
+
     Args:
-        neighborhood: Neighborhood name, such as 'Chelsea' or 'Hell's Kitchen'. Optional.
+        neighborhood: Neighborhood, area alias, or comma-separated names. Optional.
         min_beds: Minimum bedrooms. Optional.
         max_beds: Maximum bedrooms. Optional.
         min_baths: Minimum bathrooms. Optional.
@@ -1246,11 +1252,11 @@ def search_listings(
 
     clauses = ["listing_status = 'ACTIVE'"]
     params: list = []
-    resolved = None
-    if neighborhood:
-        resolved = _resolve_neighborhood(neighborhood)
-        clauses.append("neighborhood = ?")
-        params.append(resolved)
+    resolved = _resolve_areas(neighborhood) if neighborhood else []
+    if resolved:
+        marks = ", ".join("?" for _ in resolved)
+        clauses.append(f"neighborhood IN ({marks})")
+        params.extend(resolved)
     for amenity in required:
         clauses.append(
             "EXISTS (SELECT 1 FROM listing_amenities a "
@@ -1290,7 +1296,7 @@ def search_listings(
         tuple(params) + (limit,),
     )
     filters = {
-        "neighborhood": resolved,
+        "neighborhoods": resolved or None,
         "min_beds": min_beds,
         "max_beds": max_beds,
         "min_baths": min_baths,
@@ -1300,12 +1306,16 @@ def search_listings(
         "max_rent": max_rent,
         "amenities": required or None,
     }
-    return {
-        "neighborhood": resolved,
+    result = {
         "filters": {key: value for key, value in filters.items() if value is not None},
         "count": len(rows),
         "listings": rows,
     }
+    if len(resolved) == 1:
+        result["neighborhood"] = resolved[0]
+    elif resolved:
+        result["neighborhoods"] = resolved
+    return result
 
 
 @_tool
@@ -1456,20 +1466,24 @@ def get_deals(
 def cheapest_in_neighborhood(
     neighborhood: str, min_beds: float | None = None, limit: int = 5
 ) -> dict:
-    """Cheapest active listings in one neighborhood, ranked by listed rent.
+    """Cheapest active listings in one neighborhood or area, ranked by listed rent.
 
     Args:
-        neighborhood: Neighborhood name, such as 'Chelsea'.
+        neighborhood: Neighborhood or area name, such as 'Chelsea' or 'UWS'.
         min_beds: Minimum bedrooms. Optional.
         limit: How many listings to return, 1 to 25. Defaults to 5.
     """
     found = search_listings.__wrapped__(neighborhood=neighborhood, min_beds=min_beds, limit=limit)
-    return {
-        "neighborhood": found["neighborhood"],
+    payload = {
         "ranked_by": "listed rent",
         "count": found["count"],
         "listings": found["listings"],
     }
+    if found.get("neighborhoods"):
+        payload["neighborhoods"] = found["neighborhoods"]
+    else:
+        payload["neighborhood"] = found.get("neighborhood")
+    return payload
 
 
 @_tool

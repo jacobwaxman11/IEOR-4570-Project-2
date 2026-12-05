@@ -20,11 +20,25 @@ Langfuse is used for evaluations on tool calls and Text2SQL query generations. A
 
 ## Token cost
 
+Using Langfuse and Google Cloud Consolue, I have estimated the average cost drivers for my agent:
+- Chat: ~$0.035 per user question & agent response
+    - The main driver is scheme training and Text2SQL generation. Reusing sessions leads to cheaper price-per questions as the agent retains the database scheme in its context window instead of needing to start from fresh.
+- Apartment listing image scoring: ~$0.018 per listing
+    - Over time, I have been refining this approach. I score at most 15 images per apartment, since for most listings, any image after is typically junk (such as pictures of the neighborhood or Central Park).
 
 
 ## Metrics
 
-Text2SQL queries required to answer a question
+- Average time per response:
+    - To keep users engaged, I need my agent to have a relatively fast response time.
+    - My agent currently takes ~30-40 seconds to learn the database scheme (read_mappings task) after the first chat in a new session
+    - After it has learned the scheme, there is more variabilitiy in how long it takes to run the first task using it. A standard search_listings tool call (requiring a Text2SQL generation) takes ~45-90 seconds. This considers a search including price, neighborhood, amenities, etc. Reasons that can increase response time is using terms that the agent is familiar with, but not encoded in the Database. For example, listings are provided with strict neighborhood codes, like Lenox Hill as opposed to the more generalized "Upper East Side" code. The agent processes this term as an alias before querying the database. Other variability I noticed came from unusual requests, such as "rent controlled" or some differences in amenity terminology (terrace vs balcony)
+    - Follow up questions were generally quicker since the agent already learned the database mappings, averaging between ~30-60 seconds.
+- Clicks on listing links:
+    - The best way to know if a user found what they were looking for is if the user clicked the listing link the agent provided. Tracking a "conversion" proportion would let me know if the agent provides wortwhile results.
+    - Follow up questions are difficult to measure - are users responding because they didn't like the results, because they want to expand (or refine) their results. I would explore additional ways to measure user conversion / approval based on how they create new sessions vs follow up in existing thread (and how).
+- Listing database:
+    - The more listings my agent knows, the better. Adding more listings to my database will improve regression results (more training data), which will increase user satisfaction. A few categories should be considered: Total listings, Listing per neighborhood Listings per bedroom count.
 
 ## Risks
 - Regression output:
