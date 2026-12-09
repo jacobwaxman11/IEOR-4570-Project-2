@@ -1,6 +1,6 @@
 # NYC Rental Agent
 
-**Deployed agent:** [https://ieor-4570-project-2-git-75389294761.europe-west1.run.app/](https://ieor-4570-project-2-git-75389294761.europe-west1.run.app/)
+**Deployed agent:** [https://nycrentalagent.app/](https://nycrentalagent.app/)
 
 ## Project overview
 
@@ -48,7 +48,7 @@ The three tasks below are the ones to grade. Sign in first. The first question i
 
 ### 1. Cheapest 1-bedroom in Chelsea
 
-1. Open the [deployed agent](https://ieor-4570-project-2-git-75389294761.europe-west1.run.app/) and sign in with Google.
+1. Open the [deployed agent](https://nycrentalagent.app/) and sign in with Google.
 2. Send: `What is the cheapest active 1-bedroom in Chelsea? Give the address, square feet, and monthly rent.`
 
 You should see tool steps, usually `cheapest_in_neighborhood` or `search_listings`. The answer names one active 1-bedroom whose neighborhood is Chelsea, with the street address, square feet, and monthly rent. A listing card shows that unit: photo, address, neighborhood Chelsea, bedrooms, rent, a link to the listing, and a save control. West Chelsea is stored as its own neighborhood and stays out of this answer. Follow-up buttons under the answer use the street and neighborhood on the card, such as a commute, things to do in Chelsea, or a map.
