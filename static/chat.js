@@ -376,6 +376,26 @@ function featureCard(listing) {
     return card;
 }
 
+function addressLine(listing) {
+    const street = (listing.street || "").trim();
+    const unit = unitLine(listing);
+    return [street, unit].filter(Boolean).join(" · ");
+}
+
+function detailLine(listing) {
+    const parts = [];
+    if (listing.neighborhood) parts.push(listing.neighborhood);
+    if (listing.beds === 0) parts.push("Studio");
+    else {
+        const beds = countLabel(listing.beds, "bed", "beds");
+        if (beds) parts.push(beds);
+    }
+    const baths = countLabel(listing.baths, "bath", "baths");
+    if (baths) parts.push(baths);
+    if (listing.sqft) parts.push(`${Number(listing.sqft).toLocaleString("en-US")} sqft`);
+    return parts.join(" · ");
+}
+
 function savedRow(listing) {
     const row = el("article", "saved");
     row.dataset.listing = listing.listing_id;
@@ -383,14 +403,15 @@ function savedRow(listing) {
     open.append(photo(listing));
     const text = el("div", "saved-text");
     text.append(el("p", "rent", money(listing.rent)));
-    text.append(el("p", "building", listing.building || "Listing"));
-    const bits = [listing.neighborhood];
-    if (listing.beds === 0) bits.push("Studio");
-    else {
-        const beds = countLabel(listing.beds, "bed", "beds");
-        if (beds) bits.push(beds);
-    }
-    text.append(el("p", "meta", bits.filter(Boolean).join(" · ")));
+    const building = (listing.building || "").trim();
+    const street = (listing.street || "").trim();
+    const samePlace = building && street && building.toLowerCase() === street.toLowerCase();
+    if (building && !samePlace) text.append(el("p", "building", building));
+    const address = addressLine(listing);
+    if (address) text.append(el("p", "address", address));
+    else if (!building) text.append(el("p", "building", "Listing"));
+    const details = detailLine(listing);
+    if (details) text.append(el("p", "meta", details));
     open.append(text);
     row.append(open, listingActions(listing, "saved-actions"));
     return row;
@@ -1157,6 +1178,7 @@ function renderTop() {
 
 function renderRail() {
     const scroll = railBody.scrollTop;
+    document.querySelector(".app").classList.toggle("show-saved", state.tab === "saved");
     railBody.replaceChildren();
     const head = el("div", "rail-head");
     if (state.tab === "chats") {

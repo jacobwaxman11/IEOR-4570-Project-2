@@ -53,6 +53,10 @@ button, textarea, select { font: inherit; color: inherit; }
     grid-template-columns: 280px minmax(0, 1fr);
 }
 
+.app.show-saved {
+    grid-template-columns: 460px minmax(0, 1fr);
+}
+
 .rail {
     min-height: 0;
     display: flex;
@@ -499,38 +503,41 @@ button, textarea, select { font: inherit; color: inherit; }
 
 .saved {
     display: flex;
-    align-items: center;
-    flex-wrap: wrap;
-    gap: 8px;
-    padding: 8px;
+    flex-direction: column;
+    align-items: stretch;
+    gap: 10px;
+    padding: 10px;
 }
 
 .saved-open {
-    display: flex;
-    align-items: center;
-    gap: 10px;
-    flex: 1;
+    display: grid;
+    grid-template-columns: 120px minmax(0, 1fr);
+    align-items: start;
+    gap: 12px;
     min-width: 0;
 }
 
 .saved .photo {
-    width: 64px;
-    height: 64px;
+    width: 120px;
+    height: 96px;
     flex: none;
     border-radius: 8px;
 }
 
 .saved-text { min-width: 0; }
-.saved .rent { font-size: 16px; }
-.saved .building, .saved .meta {
-    white-space: nowrap;
-    overflow: hidden;
-    text-overflow: ellipsis;
+.saved .rent { font-size: 22px; }
+.saved .building,
+.saved .address,
+.saved .meta {
+    white-space: normal;
+    overflow-wrap: anywhere;
+    line-height: 1.35;
 }
-.saved .building { font-size: 13px; }
-.saved .meta { font-size: 12px; }
-.saved-actions { flex: none; }
-.saved-actions .btn { padding: 6px 8px; font-size: 12px; }
+.saved .building { margin-top: 6px; font-size: 14px; }
+.saved .address { margin: 4px 0 0; font-size: 14px; font-weight: 600; }
+.saved .meta { font-size: 13px; }
+.saved-actions { flex: none; justify-content: space-between; }
+.saved-actions .btn { padding: 6px 10px; font-size: 13px; }
 
 .tools-live, .tools-fold {
     border: 1px solid var(--line);
@@ -704,6 +711,7 @@ textarea {
         transform: translateX(-105%);
         transition: transform 180ms ease;
     }
+    .app.show-saved .rail { width: min(460px, 94vw); }
     .rail.open { transform: none; }
     .feature { grid-template-columns: 1fr; }
     .feature .photo { min-height: 0; aspect-ratio: 3 / 2; }
