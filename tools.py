@@ -1906,39 +1906,27 @@ async def commute_from_listing(
     }, default=str)
 
 
-@function_tool(needs_approval=True, strict_mode=False, tool_input_guardrails=[bind_rental])
-def save_profile(
+@function_tool(strict_mode=False, tool_input_guardrails=[bind_rental])
+def save_work_address(
     ctx: RunContextWrapper,
-    max_rent: float | None = None,
-    min_beds: float | None = None,
-    neighborhoods: str | None = None,
-    work_address: str | None = None,
+    work_address: str,
     commute_mode: str | None = None,
 ) -> str:
-    """Save budget, size, neighborhoods, or work address on the signed-in account.
+    """Save where the user works, so "to work" means the same place in a later chat.
 
-    Call this when the user states a budget, a bedroom count, neighborhoods they want,
-    or where they work. The user must approve the change before it is stored.
+    Call this only when the user says where they work or how they commute. Do not ask
+    first. Budget, size, neighborhoods, and amenities come from the saved listings.
 
     Args:
-        max_rent: Monthly budget ceiling in dollars. Omit to leave it unchanged.
-        min_beds: Minimum bedrooms. Use 0 for a studio. Omit to leave it unchanged.
-        neighborhoods: Comma-separated neighborhood names. Omit to leave them unchanged.
-        work_address: Street or place they commute to. Omit to leave it unchanged.
+        work_address: Street or place they commute to.
         commute_mode: transit, walk, drive, or bicycle. Omit to leave it unchanged.
     """
     rental = as_rental(ctx)
     if rental is None or not rental.account_id:
-        return json.dumps({"error": "Sign in before saving a profile."})
-    fields: dict = {}
-    if max_rent is not None:
-        fields["max_rent"] = max_rent
-    if min_beds is not None:
-        fields["min_beds"] = min_beds
-    if neighborhoods is not None:
-        fields["neighborhoods"] = [part.strip() for part in str(neighborhoods).split(",") if part.strip()]
-    if work_address is not None:
-        fields["work_address"] = _clean(work_address)
+        return json.dumps({"error": "Sign in before saving a work address."})
+    fields: dict = {"work_address": _clean(work_address)}
+    if not fields["work_address"]:
+        return json.dumps({"error": "save_work_address needs a work address."})
     if commute_mode is not None:
         mode = _clean(commute_mode).lower()
         if mode and mode not in TRAVEL_MODES:
@@ -1980,7 +1968,7 @@ ANALYSIS_TOOLS = [
     _agent_tool(average_rent_by_unit_type),
     _agent_tool(listing_mix),
     _agent_tool(neighborhood_price_map),
-    save_profile,
+    save_work_address,
 ]
 
 PLACES_TOOLS = [

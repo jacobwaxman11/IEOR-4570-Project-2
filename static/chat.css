@@ -776,7 +776,7 @@ textarea {
 
 .gate-note { color: var(--muted); min-height: 1.2em; }
 
-.chart, .map-block, .followups, .approval {
+.chart, .map-block, .followups {
     margin-top: 14px;
 }
 
@@ -784,7 +784,7 @@ textarea {
 
 .chart svg.pie { width: 180px; height: 180px; }
 
-.chart-title, .map-title, .approval p {
+.chart-title, .map-title {
     margin: 0 0 8px;
     color: var(--muted);
     font-size: 13px;
@@ -878,12 +878,4 @@ textarea {
 
 .followups { display: flex; flex-wrap: wrap; gap: 8px; }
 
-.followups button, .approval button { text-align: left; }
-
-.approval {
-    padding: 12px;
-    background: var(--panel);
-    border: 1px solid var(--line);
-}
-
-.approval-actions { display: flex; gap: 8px; margin-top: 10px; }
+.followups button { text-align: left; }

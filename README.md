@@ -8,7 +8,7 @@ A chat agent for someone comparing Manhattan rentals. The target user is a rente
 
 The page streams each tool call, then shows the answer with listing cards the user can save. The model is Gemini on Vertex AI (`gemini-3.8-flash`), reached through the OpenAI Agents SDK and LiteLLM. Listing data lives in SQLite locally and in BigQuery in production. The model has read-only access to the listings database.
 
-A user's profile retains their budget, a minimum bedroom count, neighborhoods, a work address, and the last commute. The model calls `save_profile` when the user states one of those. The page asks the user to approve or reject the change before it is written. A new chat for the same account reads the profile, so "under my budget" and "to work" keep their meaning. Places and Routes answers are cached on the account for 24 hours. Chart aggregates are cached for one hour for every account, because the rental rows are shared. Follow-up buttons under an answer send that sentence as the next message. They are built from the listings and charts already on screen.
+Saved listings carry what a user is looking for from one chat to the next. Each turn, the agent's instructions include the account's 20 most recent saved listings and a summary of their rent range, neighborhoods, bedroom counts, and amenities. When a request leaves those open, or says "my budget" or "like the ones I saved", the agent fills them in from the saved listings and says what it assumed. It never asks the user to save or confirm a filter. The work address and the last commute are stored on the account. The model calls `save_work_address` when the user says where they work, so "to work" keeps its meaning in a new chat. Places and Routes answers are cached on the account for 24 hours. Chart aggregates are cached for one hour for every account, because the rental rows are shared. Follow-up buttons under an answer send that sentence as the next message. They are built from the listings and charts already on screen.
 
 `average_rent_by_neighborhood` draws a bar chart of average rent. `average_rent_by_unit_type` draws the same kind of bar for studios, 1-bedrooms, 2-bedrooms, and 3+ bedrooms. `listing_mix` draws a pie chart by neighborhood or by apartment type. `neighborhood_price_map` draws a circle on each neighborhood, colored by average rent. `commute_from_listing` calls Google Routes for up to four listings and draws the route. The destination can be the saved work address. `neighborhood_activities` calls Google Places for things to do. `show_listing_map` pins a unit from the coordinates stored on the listing, or geocodes the street once.
 
@@ -19,8 +19,8 @@ Langfuse is optional. Each chat turn is one trace named `answer-rental-question`
 Concepts and where they live:
 
 - **Tool-calling chat and streamed tool steps** — `app.py`. Gemini, the Agents SDK, and the SSE stream of each tool call.
-- **Google sign-in, the renter profile, and the tool cache** — `accounts.py`.
-- **Approval before a profile write** — `tools.py` (`save_profile`) and `app.py` (the pause until Approve or Reject).
+- **Google sign-in, the work address, and the tool cache** — `accounts.py`.
+- **Saved listings as cross-chat preferences** — `present.py` (`saved_listings_text`) and `app.py` (added to the instructions each turn).
 - **Chat history** — `session_store.py`. SQLite locally, BigQuery in prod.
 - **Text-to-SQL** — `tools.py`. `read_mappings`, `get_enum_values`, then one read-only `run_sql`.
 - **Search, amenities, neighborhood summaries, and deal ranking** — `tools.py`.
@@ -42,7 +42,7 @@ Concepts and where they live:
 - Deals from the rent model: predicted rent, listed rent, percent discount, and a 0–10 deal score.
 - A bar chart of average rent by neighborhood or by apartment type, a pie chart of the listing mix, or a neighborhood price map.
 - A listing on a map, a commute, or things to do in a neighborhood.
-- A saved profile: budget, bedrooms, neighborhoods, and a work address. The page asks you to approve the write.
+- Searches shaped by your saved listings: "find more like the ones I saved" or "anything new under my budget".
 
 The three tasks below are the ones to grade. Sign in first. The first question in a new chat reads the schema and often takes about a minute. Tool names appear above the answer as they run. The specific unit and the amenity counts follow the current listings. A later scrape changes the address and the rent. The shape of each answer stays the same.
 
@@ -73,14 +73,14 @@ You should see `summarize_neighborhood`, or `read_mappings` followed by `run_sql
 
 | Path                             | Concept                                                            | What it supports                                |
 | -------------------------------- | ------------------------------------------------------------------ | ----------------------------------------------- |
-| `app.py`                         | Agent, SSE stream, sign-in, approval pause                         | Every graded task                               |
-| `tools.py`                       | Text-to-SQL, search, deals, charts, Places, Routes, `save_profile` | Tasks 1–3, plus charts, maps, and the profile   |
+| `app.py`                         | Agent, SSE stream, sign-in, saved listings in the instructions     | Every graded task                               |
+| `tools.py`                       | Text-to-SQL, search, deals, charts, Places, Routes, work address   | Tasks 1–3, plus charts, maps, and commutes      |
 | `present.py`                     | Listing cards, charts, maps, saved listings                        | The card on tasks 1 and 2, and any chart or map |
 | `followups.py`                   | Follow-up buttons from the current answer                          | Buttons under tasks 1 and 2                     |
 | `charts.py`                      | Chart specs from query rows                                        | Average rent, listing mix, price map            |
-| `accounts.py`                    | Google account, renter profile, tool cache                         | Sign-in, "under my budget", "to work"           |
+| `accounts.py`                    | Google account, work address, tool cache                           | Sign-in, "to work"                              |
 | `session_store.py`               | Chat history                                                       | The Chats tab                                   |
-| `rental_context.py`              | Profile and tool limits for one turn                               | Every tool call                                 |
+| `rental_context.py`              | Saved listings, work address, and tool limits for one turn         | Every tool call                                 |
 | `observe.py`                     | Langfuse traces and SQL scores                                     | Each chat turn, when keys are set               |
 | `scripts/eval_sql.py`            | Gold checks for these questions and the chart tools                | Tasks 1–3                                       |
 | `index.html`, `static/`          | Chat page                                                          | Sign-in, cards, charts, maps                    |

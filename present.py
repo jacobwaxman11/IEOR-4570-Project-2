@@ -873,6 +873,94 @@ def list_favorites(account_id: str, sort: str) -> dict:
     return {"sort": chosen, "listings": cards}
 
 
+def _saved_amenities(ids: list[str]) -> dict[str, list[str]]:
+    placeholders = ",".join("?" * len(ids))
+    by_id: dict[str, list[str]] = {}
+    for row in _rows(
+        _rentals,
+        f"SELECT listing_id, amenity FROM listing_amenities WHERE listing_id IN ({placeholders}) "
+        "ORDER BY listing_id, amenity",
+        tuple(ids),
+    ):
+        by_id.setdefault(row["listing_id"], []).append(row["amenity"])
+    return by_id
+
+
+def _tally(values) -> str:
+    counts: dict = {}
+    for value in values:
+        if value is not None and value != "":
+            counts[value] = counts.get(value, 0) + 1
+    ranked = sorted(counts.items(), key=lambda item: (-item[1], str(item[0])))
+    return ", ".join(f"{value} ({count})" for value, count in ranked)
+
+
+def _saved_line(card: dict) -> str:
+    place = ", ".join(part for part in (card.get("building"), card.get("neighborhood")) if part)
+    facts = []
+    if card.get("beds") is not None:
+        facts.append("studio" if card["beds"] == 0 else f"{card['beds']} bed")
+    if card.get("baths") is not None:
+        facts.append(f"{card['baths']} bath")
+    if card.get("sqft"):
+        facts.append(f"{card['sqft']} sqft")
+    if card.get("rent") is not None:
+        facts.append(f"${card['rent']:,}/mo")
+    if card.get("deal_score") is not None:
+        facts.append(f"deal score {card['deal_score']}")
+    return f"- {card['listing_id']}: {place}. {', '.join(facts)}."
+
+
+def saved_listings_text(account_id: str | None, limit: int = 20) -> str:
+    """Saved listings as a prompt block: what this account is looking for across chats."""
+    if not account_id or not _ui_ready() or not _rentals_ready():
+        return ""
+    try:
+        stamps = _rows(
+            _ui,
+            "SELECT listing_id, favorited_at FROM favorites WHERE account_id = ?",
+            (account_id,),
+        )
+        recent = sorted(stamps, key=lambda row: row["favorited_at"] or "", reverse=True)[:limit]
+        ids = [row["listing_id"] for row in recent]
+        if not ids:
+            return ""
+        cards = _cards(ids, saved=set(ids))
+        amenities = _saved_amenities(ids)
+    except (sqlite3.Error, GoogleAPICallError):
+        return ""
+    if not cards:
+        return ""
+
+    rents = sorted(card["rent"] for card in cards if card.get("rent") is not None)
+    summary = []
+    if rents:
+        median = rents[len(rents) // 2] if len(rents) % 2 else round((rents[len(rents) // 2 - 1] + rents[len(rents) // 2]) / 2)
+        summary.append(f"Rent ${rents[0]:,} to ${rents[-1]:,}, median ${median:,}.")
+    neighborhoods = _tally(card.get("neighborhood") for card in cards)
+    if neighborhoods:
+        summary.append(f"Neighborhoods: {neighborhoods}.")
+    beds = _tally("studio" if card.get("beds") == 0 else card.get("beds") for card in cards)
+    if beds:
+        summary.append(f"Bedrooms: {beds}.")
+    shared = _tally(name for card in cards for name in amenities.get(card["listing_id"], []))
+    if shared:
+        summary.append(f"Amenities, by how many saved listings have them: {shared}.")
+
+    shown = f"{len(cards)} most recent of {len(stamps)}" if len(stamps) > len(cards) else str(len(cards))
+    return (
+        f"Saved listings for this signed-in account ({shown}, newest first). "
+        "They show what the user is looking for: rent, neighborhoods, size, and amenities. "
+        "When a request leaves any of those open, or says \"my budget\", \"my neighborhoods\", "
+        "or \"like the ones I saved\", fill them in from these listings and say in one short "
+        "clause what you assumed. A criterion the user states in the message wins. "
+        "Do not ask the user to save or confirm a preference.\n"
+        + " ".join(summary)
+        + "\n"
+        + "\n".join(_saved_line(card) for card in cards)
+    )
+
+
 def add_favorite(account_id: str, listing_id: str) -> dict | None:
     if not account_id:
         return None

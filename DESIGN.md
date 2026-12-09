@@ -10,7 +10,7 @@ Additionally, the agent has the below features:
 
 - Using the Google Places API, the agent gets additional information about NYC, including neighborhood attractions and expected commute times. It can also display listings on an interactive map.
 - The agent can build charts and perform data analysis on the listings database to present insights into NYC rental market.
-- User profiles allows the agent to retain cross-session memory, such as a user's price range and preferred amenities.
+- User profiles allows the agent to retain cross-session memory. Saved listings are provided to the agent across sessions to provide valuable information, such as a user's price range and preferred amenities, and neighborhood. 
 
 
 

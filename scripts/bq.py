@@ -155,12 +155,6 @@ SCHEMAS: dict[str, list[bigquery.SchemaField]] = {
         ("payload", "STRING"),
         ("expires_at", "STRING"),
     ),
-    "pending_runs": _columns(
-        ("session_id", "STRING"),
-        ("account_id", "STRING"),
-        ("state_json", "STRING"),
-        ("created_at", "STRING"),
-    ),
     "agent_sessions": _columns(
         ("session_id", "STRING"),
         ("created_at", "STRING"),

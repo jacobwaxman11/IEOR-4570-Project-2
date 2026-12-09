@@ -460,7 +460,7 @@ const STEP_LABELS = {
     average_rent_by_unit_type: "Averaging rent by apartment type",
     listing_mix: "Counting the listing mix",
     neighborhood_price_map: "Mapping neighborhood rents",
-    save_profile: "Saving the renter profile",
+    save_work_address: "Saving the work address",
 };
 
 function stepLabel(name) {
@@ -1016,30 +1016,6 @@ function finishTurn(section, turn) {
     return section;
 }
 
-function renderApproval(section, event) {
-    const box = el("div", "approval");
-    const fields = event.arguments || {};
-    const lines = Object.entries(fields)
-        .filter(([, value]) => value != null && value !== "")
-        .map(([key, value]) => `${key.replaceAll("_", " ")}: ${value}`);
-    box.append(el("p", null, "Save this on your account?"));
-    if (lines.length) box.append(el("p", "meta", lines.join(" · ")));
-    const actions = el("div", "approval-actions");
-    const approve = document.createElement("button");
-    approve.type = "button";
-    approve.className = "btn btn-primary";
-    approve.textContent = "Approve";
-    approve.addEventListener("click", () => resume(true, section));
-    const reject = document.createElement("button");
-    reject.type = "button";
-    reject.className = "btn btn-secondary";
-    reject.textContent = "Reject";
-    reject.addEventListener("click", () => resume(false, section));
-    actions.append(approve, reject);
-    box.append(actions);
-    section.append(box);
-}
-
 const GALLERY_AT = 3;
 
 function listingGallery(listings) {
@@ -1536,17 +1512,10 @@ async function send(text) {
             buffer = parsed.rest;
             parsed.events.forEach((event) => {
                 if (event.type === "done") finished = event;
-                else if (event.type === "approval") {
-                    pending._approval = event;
-                    renderApproval(pending, event);
-                } else applyStreamEvent(pending, event);
+                else applyStreamEvent(pending, event);
             });
         }
         if (!finished) {
-            if (pending._approval) {
-                state.sessionId = pending._approval.session_id || state.sessionId;
-                return;
-            }
             throw new Error("The reply ended before an answer arrived.");
         }
         if (!log.contains(pending)) {
@@ -1614,70 +1583,6 @@ input.addEventListener("input", () => {
     input.style.height = "auto";
     input.style.height = `${Math.min(input.scrollHeight, 160)}px`;
 });
-
-async function resume(approved, section) {
-    if (state.sending) return;
-    setBusy(true);
-    const box = section.querySelector(".approval");
-    if (box) box.remove();
-    let keepFocus = true;
-    try {
-        const response = await fetch("/chat/resume", {
-            method: "POST",
-            headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({ session_id: state.sessionId, approved }),
-        });
-        if (response.status === 401) {
-            showGate();
-            throw new Error("Sign in required");
-        }
-        if (!response.ok || !response.body) {
-            const data = await response.json().catch(() => ({}));
-            throw new Error(data.detail || response.statusText);
-        }
-        const reader = response.body.getReader();
-        const decoder = new TextDecoder();
-        let buffer = "";
-        let finished = null;
-        while (!finished) {
-            const chunk = await reader.read();
-            if (chunk.done) break;
-            buffer += decoder.decode(chunk.value, { stream: true });
-            const parsed = readEvents(buffer);
-            buffer = parsed.rest;
-            parsed.events.forEach((event) => {
-                if (event.type === "done") finished = event;
-                else if (event.type === "approval") {
-                    section._approval = event;
-                    renderApproval(section, event);
-                } else if (section._liveList) applyStreamEvent(section, event);
-            });
-        }
-        if (!finished) {
-            if (section._approval) return;
-            throw new Error("The reply ended before an answer arrived.");
-        }
-        state.sessionId = finished.session_id || state.sessionId;
-        const user = section.querySelector(".user");
-        const done = renderTurn({
-            user: user ? user.textContent : "",
-            response: finished.response || "",
-            tool_calls: finished.tool_calls || [],
-            display: finished.display || "none",
-            listings: finished.listings || [],
-            charts: finished.charts || [],
-            map: finished.map || null,
-            follow_ups: finished.follow_ups || [],
-        });
-        section.replaceWith(done);
-        refreshThreads();
-    } catch (error) {
-        section.append(el("p", "meta", error.message));
-    } finally {
-        setBusy(false);
-        if (keepFocus) input.focus();
-    }
-}
 
 function renderAccount() {
     const node = document.getElementById("account");

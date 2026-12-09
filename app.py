@@ -15,7 +15,6 @@ from agents import (
 )
 from agents.extensions.models.litellm_model import LitellmModel
 from agents.run_config import ModelInputData, RunConfig
-from agents.run_state import RunState
 from fastapi import FastAPI, HTTPException, Request, Response
 from fastapi.responses import FileResponse, JSONResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
@@ -32,10 +31,11 @@ from present import (
     load_thread,
     remove_favorite,
     resolve_display,
+    saved_listings_text,
 )
 import accounts
 import observe
-from rental_context import CURRENT, RentalContext, from_dict, to_dict
+from rental_context import CURRENT, RentalContext
 from scripts import bq
 from session_store import claim_session, open_session, owns_session
 from tools import (
@@ -132,9 +132,9 @@ WHERE listing_status = 'ACTIVE'
 GROUP BY neighborhood
 ORDER BY avg_rent;
 
-Profile, charts, and places:
-- When the user states a budget, a bedroom minimum, neighborhoods, or a work address, call save_profile. It does not save until the user approves.
-- "My budget" and "to work" use the renter profile when one is present.
+Saved listings, charts, and places:
+- The user's saved listings are the record of what they want: rent, neighborhoods, size, and amenities. Use them when a request leaves those open. Never ask the user to save or confirm a budget, a neighborhood, or another filter.
+- When the user says where they work, call save_work_address. "To work" uses the saved work address when one is present.
 - Average rent by neighborhood: average_rent_by_neighborhood.
 - Average rent by apartment type (studio, 1-bedroom, 2-bedroom, 3+): average_rent_by_unit_type.
 - Share of listings by neighborhood or by apartment type: listing_mix.
@@ -203,12 +203,15 @@ def _with_catalog(instructions: str, catalog: str) -> str:
 
 
 def _instructions(ctx, _agent) -> str:
-    """Catalog plus the signed-in profile. Both are already loaded, so the model does not fetch them."""
+    """Catalog, saved listings, and the work address. All are already loaded, so the model does not fetch them."""
     text = _with_catalog(_INSTRUCTIONS, load_mappings())
     rental = getattr(ctx, "context", None)
-    block = accounts.profile_text(getattr(rental, "profile", None))
-    if block:
-        text += "\n\n" + block
+    for block in (
+        getattr(rental, "saved_listings", ""),
+        accounts.profile_text(getattr(rental, "profile", None)),
+    ):
+        if block:
+            text += "\n\n" + block
     return text
 
 
@@ -476,11 +479,6 @@ class ChatRequest(BaseModel):
     session_id: str | None = None
 
 
-class ResumeRequest(BaseModel):
-    session_id: str
-    approved: bool
-
-
 class PreviewRequest(BaseModel):
     listing_ids: list[str]
 
@@ -491,21 +489,6 @@ class FavoriteRequest(BaseModel):
 
 class GoogleRequest(BaseModel):
     credential: str
-
-
-def _approval_arguments(item) -> dict:
-    raw = getattr(item, "raw_item", None)
-    if isinstance(raw, dict):
-        args = raw.get("arguments") or "{}"
-    else:
-        args = getattr(raw, "arguments", None) or "{}"
-    if isinstance(args, dict):
-        return args
-    try:
-        parsed = json.loads(args)
-    except json.JSONDecodeError:
-        return {}
-    return parsed if isinstance(parsed, dict) else {}
 
 
 def _event_stream(hooks: RecordToolCalls, run) -> StreamingResponse:
@@ -612,35 +595,16 @@ async def _arm_mappings(session, hooks) -> None:
         hooks.prefetch_result = catalog
 
 
-def _open_turn(account_id: str, session_id: str, message: str) -> RentalContext:
-    profile = accounts.get_profile(account_id)
-    ctx = RentalContext(account_id=account_id, profile=profile, user_message=message)
+async def _open_turn(account_id: str, message: str) -> RentalContext:
+    profile, saved = await asyncio.gather(
+        asyncio.to_thread(accounts.get_profile, account_id),
+        asyncio.to_thread(saved_listings_text, account_id),
+    )
+    ctx = RentalContext(
+        account_id=account_id, profile=profile, saved_listings=saved, user_message=message
+    )
     CURRENT.set(ctx)
     return ctx
-
-
-async def _pause_for_approval(result, hooks, trace, session_id, account_id) -> bool:
-    interruptions = getattr(result, "interruptions", None) or []
-    if not interruptions:
-        return False
-    state = result.to_state()
-    await asyncio.to_thread(
-        accounts.save_pending,
-        session_id,
-        account_id,
-        state.to_json(context_serializer=to_dict),
-    )
-    item = interruptions[0]
-    await hooks.events.put({
-        "type": "approval",
-        "session_id": session_id,
-        "tool": item.tool_name or "save_profile",
-        "arguments": _approval_arguments(item),
-    })
-    if trace is not None:
-        trace.finish("Waiting for profile approval")
-    await hooks.events.put(None)
-    return True
 
 
 @app.post("/chat")
@@ -651,10 +615,9 @@ async def chat(body: ChatRequest, http_request: Request):
     allowed = await asyncio.to_thread(claim_session, session_id, account_id)
     if not allowed:
         raise HTTPException(status_code=404, detail="No chat with that id")
-    await asyncio.to_thread(accounts.clear_pending, session_id)
     start_read_mappings()
     session = open_session(session_id)
-    ctx = _open_turn(account_id, session_id, body.message)
+    ctx = await _open_turn(account_id, body.message)
     hooks = RecordToolCalls()
     run_config = RunConfig(call_model_input_filter=_prepare_model_input)
 
@@ -673,75 +636,11 @@ async def chat(body: ChatRequest, http_request: Request):
                     run_config=run_config,
                     context=ctx,
                 )
-                if await _pause_for_approval(result, hooks, trace, session_id, account_id):
-                    return
                 response = result.final_output or ""
             except Exception as e:
                 # Auth, billing, a model that is not running: show it in the chat, not as a 500.
                 response = f"Model call failed: {type(e).__name__}: {str(e)[:300]}"
             await _emit_done(hooks, trace, body.message, response, session_id, account_id, ctx.profile)
-
-    return _event_stream(hooks, run)
-
-
-@app.post("/chat/resume")
-async def resume(body: ResumeRequest, http_request: Request):
-    account_id = _require_account(http_request)
-    payload = await asyncio.to_thread(accounts.load_pending, body.session_id, account_id)
-    if payload is None:
-        raise HTTPException(status_code=404, detail="No profile change is waiting")
-    allowed = await asyncio.to_thread(owns_session, body.session_id, account_id)
-    if not allowed:
-        raise HTTPException(status_code=404, detail="No chat with that id")
-    await asyncio.to_thread(accounts.clear_pending, body.session_id)
-    session = open_session(body.session_id)
-
-    def restore(data):
-        ctx = from_dict(data if isinstance(data, dict) else {})
-        ctx.account_id = account_id
-        ctx.profile = accounts.get_profile(account_id)
-        CURRENT.set(ctx)
-        return ctx
-
-    state = await RunState.from_json(agent, payload, context_deserializer=restore)
-    ctx = CURRENT.get() or RentalContext(account_id=account_id, profile=accounts.get_profile(account_id))
-    hooks = RecordToolCalls()
-    run_config = RunConfig(call_model_input_filter=_prepare_model_input)
-    for item in state.get_interruptions():
-        if body.approved:
-            state.approve(item)
-        else:
-            state.reject(
-                item,
-                rejection_message="The user rejected this profile update. The profile was not saved.",
-            )
-
-    async def run():
-        with observe.begin_turn(
-            account_id,
-            body.session_id,
-            ctx.user_message or "profile approval",
-            feature="profile-approval",
-        ) as trace:
-            hooks.trace = trace
-            ctx.trace_id = trace.trace_id
-            try:
-                result = await Runner.run(
-                    agent,
-                    state,
-                    session=session,
-                    hooks=hooks,
-                    max_turns=25,
-                    run_config=run_config,
-                )
-                if await _pause_for_approval(result, hooks, trace, body.session_id, account_id):
-                    return
-                response = result.final_output or ""
-            except Exception as e:
-                response = f"Model call failed: {type(e).__name__}: {str(e)[:300]}"
-            await _emit_done(
-                hooks, trace, ctx.user_message, response, body.session_id, account_id, ctx.profile
-            )
 
     return _event_stream(hooks, run)
 

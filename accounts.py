@@ -96,16 +96,6 @@ def ensure_schema() -> None:
                 )
                 """
             )
-            conn.execute(
-                """
-                CREATE TABLE IF NOT EXISTS pending_runs (
-                    session_id TEXT PRIMARY KEY,
-                    account_id TEXT NOT NULL,
-                    state_json TEXT NOT NULL,
-                    created_at TEXT NOT NULL
-                )
-                """
-            )
             columns = {row[1] for row in conn.execute("PRAGMA table_info(favorites)")}
             if columns and "account_id" not in columns:
                 conn.execute("ALTER TABLE favorites RENAME TO favorites_legacy")
@@ -404,111 +394,11 @@ def cache_put(account_id: str, tool: str, args: dict, payload: dict, ttl_seconds
             conn.close()
 
 
-def save_pending(session_id: str, account_id: str, state: dict) -> None:
-    ensure_schema()
-    blob = json.dumps(state)
-    created = _stamp()
-    if bq.prod():
-        bq.merge_row(
-            "pending_runs",
-            ["session_id"],
-            {
-                "session_id": session_id,
-                "account_id": account_id,
-                "state_json": blob,
-                "created_at": created,
-            },
-        )
-        return
-    with _lock:
-        conn = _connect()
-        try:
-            conn.execute(
-                """
-                INSERT INTO pending_runs (session_id, account_id, state_json, created_at)
-                VALUES (?, ?, ?, ?)
-                ON CONFLICT(session_id) DO UPDATE SET
-                    account_id = excluded.account_id,
-                    state_json = excluded.state_json,
-                    created_at = excluded.created_at
-                """,
-                (session_id, account_id, blob, created),
-            )
-            conn.commit()
-        finally:
-            conn.close()
-
-
-def load_pending(session_id: str, account_id: str) -> dict | None:
-    ensure_schema()
-    if bq.prod():
-        rows = bq.query_dicts(
-            f"""
-            SELECT state_json FROM {bq.quote_ident('pending_runs')}
-            WHERE session_id = ? AND account_id = ?
-            """,
-            (session_id, account_id),
-        )
-        raw = rows[0]["state_json"] if rows else None
-    else:
-        if not UI_DB.exists():
-            return None
-        conn = _connect()
-        try:
-            row = conn.execute(
-                """
-                SELECT state_json FROM pending_runs
-                WHERE session_id = ? AND account_id = ?
-                """,
-                (session_id, account_id),
-            ).fetchone()
-        finally:
-            conn.close()
-        raw = row["state_json"] if row is not None else None
-    if not raw:
-        return None
-    try:
-        parsed = json.loads(raw)
-    except json.JSONDecodeError:
-        return None
-    return parsed if isinstance(parsed, dict) else None
-
-
-def clear_pending(session_id: str) -> None:
-    if not session_id:
-        return
-    ensure_schema()
-    if bq.prod():
-        bq.execute(
-            f"DELETE FROM {bq.quote_ident('pending_runs')} WHERE session_id = ?",
-            (session_id,),
-        )
-        return
-    if not UI_DB.exists():
-        return
-    with _lock:
-        conn = _connect()
-        try:
-            conn.execute("DELETE FROM pending_runs WHERE session_id = ?", (session_id,))
-            conn.commit()
-        finally:
-            conn.close()
-
-
 def profile_text(profile: dict | None) -> str:
     """Short block appended to the system prompt."""
     if not profile:
         return ""
     lines = []
-    if profile.get("max_rent") is not None:
-        lines.append(f"Budget ceiling ${int(profile['max_rent']):,} per month.")
-    if profile.get("min_beds") is not None:
-        beds = profile["min_beds"]
-        label = "studio" if beds == 0 else f"{int(beds)}+ bedrooms"
-        lines.append(f"Minimum size: {label}.")
-    neighborhoods = profile.get("neighborhoods") or []
-    if neighborhoods:
-        lines.append("Neighborhoods: " + ", ".join(str(name) for name in neighborhoods) + ".")
     if profile.get("work_address"):
         mode = profile.get("commute_mode") or "transit"
         lines.append(f"Work address: {profile['work_address']}. Commute by {mode}.")
@@ -517,7 +407,7 @@ def profile_text(profile: dict | None) -> str:
     if not lines:
         return ""
     return (
-        "Renter profile for this signed-in account. Use it when the user says "
-        "\"my budget\" or \"to work\". Change it only by calling save_profile.\n"
+        "Commute details for this signed-in account. Use them when the user says "
+        "\"to work\". Change the work address only by calling save_work_address.\n"
         + "\n".join(lines)
     )
