@@ -762,11 +762,13 @@ textarea {
     z-index: 30;
     display: grid;
     place-items: center;
-    background: var(--paper);
+    background: rgba(20, 24, 22, 0.45);
     padding: 24px;
 }
 
 .gate[hidden] { display: none; }
+
+#gate-close { margin-top: 8px; }
 
 .gate-card {
     width: min(420px, 100%);

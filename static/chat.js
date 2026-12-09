@@ -41,6 +41,7 @@ const state = {
     favorites: [],
     sending: false,
     account: null,
+    pendingMessage: "",
     mapsKey: "",
     clientId: "",
     mapsReady: null,
@@ -1499,6 +1500,12 @@ async function toggleFavorite(listingId, shouldSave, listing) {
 async function send(text) {
     const message = text.trim();
     if (!message || state.sending) return;
+    if (!state.account) {
+        state.pendingMessage = message;
+        input.value = message;
+        showGate();
+        return;
+    }
     showChats();
     setBusy(true);
     input.value = "";
@@ -1515,6 +1522,9 @@ async function send(text) {
             body: JSON.stringify({ message, session_id: state.sessionId }),
         });
         if (response.status === 401) {
+            state.account = null;
+            state.pendingMessage = message;
+            renderAccount();
             showGate();
             throw new Error("Sign in required");
         }
@@ -1610,7 +1620,15 @@ function renderAccount() {
     const node = document.getElementById("account");
     if (!node) return;
     node.replaceChildren();
-    if (!state.account) return;
+    if (!state.account) {
+        const signIn = document.createElement("button");
+        signIn.type = "button";
+        signIn.className = "btn btn-quiet";
+        signIn.textContent = "Sign in";
+        signIn.addEventListener("click", showGate);
+        node.append(signIn);
+        return;
+    }
     node.append(document.createTextNode(state.account.email || state.account.name || "Signed in"));
     const out = document.createElement("button");
     out.type = "button";
@@ -1618,17 +1636,33 @@ function renderAccount() {
     out.textContent = "Sign out";
     out.addEventListener("click", async () => {
         await fetch("/auth/logout", { method: "POST" });
+        if (window.google && window.google.accounts) google.accounts.id.disableAutoSelect();
         state.account = null;
-        showGate();
+        bootSignedOut();
     });
     node.append(document.createTextNode(" "));
     node.append(out);
 }
 
+function hideGate() {
+    document.getElementById("gate").hidden = true;
+    state.pendingMessage = "";
+    input.focus();
+}
+
+document.getElementById("gate-close").addEventListener("click", hideGate);
+document.getElementById("gate").addEventListener("click", (event) => {
+    if (event.target.id === "gate") hideGate();
+});
+document.addEventListener("keydown", (event) => {
+    if (event.key === "Escape" && !document.getElementById("gate").hidden) hideGate();
+});
+
 function showGate() {
     const gate = document.getElementById("gate");
     const note = document.getElementById("gate-note");
     gate.hidden = false;
+    closeRail();
     if (!state.clientId) {
         note.textContent = "Set GOOGLE_CLIENT_ID in .env, then reload.";
         return;
@@ -1649,9 +1683,12 @@ function showGate() {
                     return;
                 }
                 state.account = await saved.json();
+                const pending = state.pendingMessage;
+                state.pendingMessage = "";
                 gate.hidden = true;
                 renderAccount();
-                bootChat();
+                await bootChat(Boolean(pending));
+                if (pending) send(pending);
             },
         });
         const slot = document.getElementById("google-button");
@@ -1676,9 +1713,9 @@ function showGate() {
     document.head.append(script);
 }
 
-async function bootChat() {
+async function bootChat(fresh = false) {
     warmMappings();
-    const stored = sessionStorage.getItem(STORE);
+    const stored = fresh ? null : sessionStorage.getItem(STORE);
     const pendingThread = stored
         ? fetch(`/threads/${encodeURIComponent(stored)}`).then((response) => (
             response.ok ? response.json() : null
@@ -1707,14 +1744,20 @@ async function bootChat() {
     newChat();
 }
 
+function bootSignedOut() {
+    state.threads = [];
+    state.favorites = [];
+    renderAccount();
+    newChat();
+}
+
 async function init() {
     const config = await fetch("/auth/config").then((response) => response.json()).catch(() => ({}));
     state.mapsKey = config.maps_api_key || "";
     state.clientId = config.client_id || "";
     const me = await fetch("/auth/me");
     if (!me.ok) {
-        renderEmpty();
-        showGate();
+        bootSignedOut();
         return;
     }
     state.account = await me.json();

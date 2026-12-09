@@ -9,7 +9,7 @@
     <link rel="preconnect" href="https://photos.zillowstatic.com" crossorigin>
     <link rel="preload" href="https://fonts.googleapis.com/css2?family=Figtree:wght@400;500;600&family=Fraunces:opsz,wght@9..144,500;9..144,600&display=swap" as="style" onload="this.onload=null;this.rel='stylesheet'">
     <noscript><link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Figtree:wght@400;500;600&family=Fraunces:opsz,wght@9..144,500;9..144,600&display=swap"></noscript>
-    <link rel="stylesheet" href="/static/chat.css?v=20">
+    <link rel="stylesheet" href="/static/chat.css?v=21">
 </head>
 <body>
     <div class="app">
@@ -46,14 +46,15 @@
         </main>
     </div>
     <div class="gate" id="gate" hidden>
-        <div class="gate-card">
+        <div class="gate-card" role="dialog" aria-modal="true" aria-labelledby="gate-title">
             <p class="brand-kicker">New York</p>
-            <h2>Sign in</h2>
-            <p>Chats, saved listings, and your renter profile stay with your Google account.</p>
+            <h2 id="gate-title">Sign in to chat</h2>
+            <p>Sign in with Google to send your message. Chats, saved listings, and your renter profile stay with your Google account.</p>
             <div id="google-button"></div>
             <p class="gate-note" id="gate-note"></p>
+            <button type="button" class="btn btn-quiet" id="gate-close">Not now</button>
         </div>
     </div>
-    <script src="/static/chat.js?v=20"></script>
+    <script src="/static/chat.js?v=21"></script>
 </body>
 </html>
