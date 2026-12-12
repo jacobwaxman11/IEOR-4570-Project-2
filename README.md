@@ -6,7 +6,7 @@
 
 A chat agent for someone comparing Manhattan rentals. The target user is a renter who wants a unit in Manhattan. The user provides what they're looking for, including  neighborhood, bedroom count, budget, amentities, etc, and the agent finds them available listings. 
 
-The page streams each tool call, then shows the answer with listing cards the user can save. The model is Gemini on Vertex AI (`gemini-3.8-flash`), reached through the OpenAI Agents SDK and LiteLLM. Listing data lives in SQLite locally and in BigQuery in production. The model has read-only access to the listings database.
+The page acknowledges the request, updates the search criteria and candidate count as tools run, and streams the answer as Gemini writes it. Each search returns a ranked batch. The final answer determines which listings appear together as cards and map pins. The model is Gemini on Vertex AI (`gemini-3.8-flash`), reached through the OpenAI Agents SDK and LiteLLM. Listing data lives in SQLite locally and in BigQuery in production. The model has read-only access to the listings database.
 
 Saved listings carry what a user is looking for from one chat to the next. Each turn, the agent's instructions include the account's 20 most recent saved listings and a summary of their rent range, neighborhoods, bedroom counts, and amenities. When a request leaves those open, or says "my budget" or "like the ones I saved", the agent fills them in from the saved listings and says what it assumed. It never asks the user to save or confirm a filter. The work address and the last commute are stored on the account. The model calls `save_work_address` when the user says where they work, so "to work" keeps its meaning in a new chat. Places and Routes answers are cached on the account for 24 hours. Chart aggregates are cached for one hour for every account, because the rental rows are shared. Follow-up buttons under an answer send that sentence as the next message. They are built from the listings and charts already on screen.
 
@@ -18,7 +18,7 @@ Langfuse is optional. Each chat turn is one trace named `answer-rental-question`
 
 Concepts and where they live:
 
-- **Tool-calling chat and streamed tool steps** — `app.py`. Gemini, the Agents SDK, and the SSE stream of each tool call.
+- **Streaming chat** — `app.py` sends tool steps and assistant text over SSE. `static/chat.js` clears drafts when another tool runs and uses `done` for final formatting, cards, maps, and follow-ups.
 - **Google sign-in, the work address, and the tool cache** — `accounts.py`.
 - **Saved listings as cross-chat preferences** — `present.py` (`saved_listings_text`) and `app.py` (added to the instructions each turn).
 - **Chat history** — `session_store.py`. SQLite locally, BigQuery in prod.
@@ -44,7 +44,7 @@ Concepts and where they live:
 - A listing on a map, a commute, or things to do in a neighborhood.
 - Searches shaped by your saved listings: "find more like the ones I saved" or "anything new under my budget".
 
-The three tasks below are the ones to grade. Sign in first. The first question in a new chat reads the schema and often takes about a minute. Tool names appear above the answer as they run. The specific unit and the amenity counts follow the current listings. A later scrape changes the address and the rent. The shape of each answer stays the same.
+The three tasks below are the ones to grade. Sign in first. The first question in a new chat reads the schema and often takes about a minute. Expand the steps above the answer to see the tool names and results. The specific unit and the amenity counts follow the current listings. A later scrape changes the address and the rent. The shape of each answer stays the same.
 
 ### 1. Cheapest 1-bedroom in Chelsea
 
@@ -148,6 +148,17 @@ uv run app.py
 Open [http://localhost:8001](http://localhost:8001). The port is `PORT`, default `8001`.
 
 The sidebar keeps past chats and saved listings. With `APP_ENV=local` those rows are in `conversations.db` and `ui.db`, both gitignored. With `APP_ENV=prod` they are in BigQuery, in `agent_sessions`, `agent_messages`, and `favorites`. When a turn returns listings, the page shows a card grid, one card, or a pair, depending on the question.
+
+## Streaming regression tests
+
+These tests simulate model events and the browser DOM. They do not call Vertex or Google Maps. The UI tests use Node 20+ and jsdom, installed here in a temporary directory.
+
+```bash
+uv run python -m unittest discover -s tests
+deps=$(mktemp -d)
+npm install --prefix "$deps" jsdom@26.1.0
+NODE_PATH="$deps/node_modules" node --test tests/chat.test.cjs
+```
 
 ## Build the database
 

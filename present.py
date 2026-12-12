@@ -709,6 +709,9 @@ def _turns(items: list[dict], account_id: str | None = None, profile: dict | Non
             call = pending.get(item.get("call_id"))
             if call is not None:
                 call["result"] = item.get("output") or ""
+                # A model message before a tool ran was a draft, not the final answer.
+                if current is not None and item.get("call_id") != PREFETCH_MAPPINGS_CALL_ID:
+                    current["response"] = ""
             continue
         if item.get("role") == "user":
             close()

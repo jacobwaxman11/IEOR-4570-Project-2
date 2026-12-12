@@ -1,5 +1,6 @@
 import asyncio
 import json
+import logging
 import os
 import re
 import time
@@ -326,10 +327,6 @@ class RecordToolCalls(RunHooks):
         self._mappings_closed = False
         self._gate = asyncio.Lock()
 
-    async def on_llm_start(self, context, agent, system_prompt, input_items):
-        text = "Writing the answer" if self.tool_calls or self._indexes else "Thinking"
-        await self.events.put({"type": "status", "text": text})
-
     def _remember(self, name: str, args: dict, result: str):
         if name == "read_mappings" and any(call["name"] == "read_mappings" for call in self.tool_calls):
             return
@@ -492,24 +489,50 @@ class GoogleRequest(BaseModel):
 
 
 def _event_stream(hooks: RecordToolCalls, run) -> StreamingResponse:
-    task = asyncio.create_task(run())
-
     async def generate():
+        task = asyncio.create_task(run())
+        # Close the stream even if presentation or tracing fails after generation.
+        task.add_done_callback(lambda _: hooks.events.put_nowait(None))
         try:
             while True:
                 event = await hooks.events.get()
                 if event is None:
+                    await task
                     break
                 yield f"data: {json.dumps(event, default=str)}\n\n"
         finally:
             if not task.done():
                 task.cancel()
+                await asyncio.gather(task, return_exceptions=True)
 
     return StreamingResponse(
         generate(),
         media_type="text/event-stream",
         headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
     )
+
+
+async def _stream_answer(result, hooks: RecordToolCalls) -> str:
+    """Relay only assistant text. A generation can still decide to call a tool."""
+    has_draft = False
+    try:
+        async for event in result.stream_events():
+            if event.type != "raw_response_event":
+                continue
+            data = event.data
+            if data.type == "response.output_text.delta" and data.delta:
+                await hooks.events.put({"type": "answer_delta", "text": data.delta})
+                has_draft = True
+            elif has_draft and (
+                data.type == "response.created"
+                or (data.type == "response.output_item.added" and data.item.type == "function_call")
+            ):
+                await hooks.events.put({"type": "answer_reset"})
+                has_draft = False
+    except asyncio.CancelledError:
+        result.cancel()
+        raise
+    return result.final_output or ""
 
 
 async def _emit_done(hooks, trace, question, response, session_id, account_id, profile) -> None:
@@ -531,7 +554,6 @@ async def _emit_done(hooks, trace, question, response, session_id, account_id, p
         "follow_ups": presented["follow_ups"],
         "trace_id": None if trace is None else trace.trace_id,
     })
-    await hooks.events.put(None)
 
 
 @app.get("/")
@@ -627,7 +649,7 @@ async def chat(body: ChatRequest, http_request: Request):
             ctx.trace_id = trace.trace_id
             try:
                 await _arm_mappings(session, hooks)
-                result = await Runner.run(
+                result = Runner.run_streamed(
                     agent,
                     body.message,
                     session=session,
@@ -636,10 +658,16 @@ async def chat(body: ChatRequest, http_request: Request):
                     run_config=run_config,
                     context=ctx,
                 )
-                response = result.final_output or ""
+                response = await _stream_answer(result, hooks)
             except Exception as e:
-                # Auth, billing, a model that is not running: show it in the chat, not as a 500.
-                response = f"Model call failed: {type(e).__name__}: {str(e)[:300]}"
+                # Never present candidates from an interrupted run as confirmed picks.
+                logging.getLogger(__name__).exception("Rental agent stream failed")
+                trace.finish(f"Model call failed: {type(e).__name__}")
+                await hooks.events.put({
+                    "type": "error",
+                    "text": "The agent couldn’t finish the reply. Please try again.",
+                })
+                return
             await _emit_done(hooks, trace, body.message, response, session_id, account_id, ctx.profile)
 
     return _event_stream(hooks, run)

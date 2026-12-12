@@ -426,15 +426,16 @@ function argLine(args) {
         .join(" · ");
 }
 
-function resultSummary(call) {
-    let data = null;
-    if (call.result) {
-        try {
-            data = JSON.parse(call.result);
-        } catch {
-            data = null;
-        }
+function toolResult(call) {
+    try {
+        return JSON.parse(call.result);
+    } catch {
+        return null;
     }
+}
+
+function resultSummary(call) {
+    const data = toolResult(call);
     if (data && data.error) return "Error";
     if (data && Array.isArray(data.listings)) {
         const count = data.count != null ? data.count : data.listings.length;
@@ -487,6 +488,63 @@ const STEP_LABELS = {
 
 function stepLabel(name) {
     return STEP_LABELS[name] || name || "Working";
+}
+
+// Echo explicit requests without guessing filters before the model has resolved them.
+function requestProgress(message) {
+    const request = message.trim().replace(/\s+/g, " ");
+    if (/\b(commute|directions|route|travel time)\b/i.test(request)) return "Looking into your trip…";
+    if (/\b(chart|graph|compare|median|average|how many)\b/i.test(request)) return "Checking the rental data…";
+    if (/\b(saved|my budget)\b/i.test(request)) return "Checking your preferences…";
+    const first = request.split(/[?!]|\.\s/)[0].replace(/\.$/, "");
+    const subject = first
+        .replace(/^(?:(?:can|could|would) you )?(?:please )?/i, "")
+        .replace(/^(?:(?:find|show|get)(?: me)?|(?:i['’]m )?looking for|search for|i want|i need|what(?: is|['’]s)) /i, "");
+    const housing = /\b(?:studios?|(?:\d+\+?|one|two|three|four)[ -]*(?:br|beds?|bedrooms?)|apartments?|listings?|rentals?|units?)\b/i;
+    const match = housing.exec(subject);
+    if (match && subject.length <= 140 && (match.index === 0 || subject !== first)) {
+        return `Looking for ${subject}…`;
+    }
+    return "Looking into your question…";
+}
+
+const SEARCH_TOOLS = new Set(["search_listings", "cheapest_in_neighborhood", "get_deals", "best_deals_in_neighborhood"]);
+
+function searchCriteria(args = {}) {
+    const { min_beds: min, max_beds: max, neighborhood, min_rent, max_rent, amenities } = args;
+    let text = "apartments";
+    if (max === 0) text = "studios";
+    else if (min != null && min === max) text = `${min}-bedroom apartments`;
+    else if (min != null && max != null) text += ` with ${min}–${max} bedrooms`;
+    else if (min > 0) text += ` with at least ${countLabel(min, "bedroom", "bedrooms")}`;
+    else if (max != null) text += ` with up to ${countLabel(max, "bedroom", "bedrooms")}`;
+    if (neighborhood) text += ` in ${neighborhood}`;
+    if (min_rent != null && max_rent != null) text += ` from ${money(min_rent)} to ${money(max_rent)}/month`;
+    else if (max_rent != null) text += ` up to ${money(max_rent)}/month`;
+    else if (min_rent != null) text += ` from ${money(min_rent)}/month`;
+    if (amenities) text += ` with ${amenities}`;
+    return text;
+}
+
+function toolProgress({ name, args }) {
+    if (!SEARCH_TOOLS.has(name)) return `${stepLabel(name)}…`;
+    let action = "Searching for";
+    if (name === "cheapest_in_neighborhood") action = "Finding the cheapest";
+    if (name.includes("deals")) action = "Ranking deals on";
+    return `${action} ${searchCriteria(args)}…`;
+}
+
+function resultProgress(call) {
+    const data = toolResult(call);
+    if (data?.error || !data) return "That step didn’t return a usable result.";
+    if (SEARCH_TOOLS.has(call.name) && Array.isArray(data.listings)) {
+        const count = data.listings.length;
+        const criteria = searchCriteria(call.args);
+        return count ? `Reviewing ${countLabel(count, "possible match", "possible matches")} for ${criteria}…`
+            : `No matches for ${criteria}.`;
+    }
+    if (call.name === "commute_from_listing") return "Reviewing the commute results…";
+    return "Reviewing the results…";
 }
 
 function stepsSummary(calls) {
@@ -976,17 +1034,22 @@ function attachListingToggle(section, listings, mapPayload) {
         if (!mapMode) return;
         if (!drawn) {
             drawn = true;
-            const located = listings.filter((listing) => listing.lat != null && listing.lng != null);
-            const pins = located.length
-                ? located.map((listing) => ({
+            // A commute can supply coordinates for just one of the selected units.
+            const geocoded = new Map((mapPayload?.pins || []).filter((pin) => pin.listing_id)
+                .map((pin) => [pin.listing_id, pin]));
+            const pins = listings.map((listing) => {
+                const location = listing.lat != null && listing.lng != null
+                    ? listing : geocoded.get(listing.listing_id);
+                if (!location) return null;
+                return {
                     label: listing.building || listing.street || "Listing",
-                    lat: listing.lat,
-                    lng: listing.lng,
+                    lat: location.lat,
+                    lng: location.lng,
                     kind: "listing",
                     listing_id: listing.listing_id,
                     listing,
-                }))
-                : (mapPayload?.pins || []).filter((pin) => pin.kind === "listing" || pin.listing_id);
+                };
+            }).filter(Boolean);
             const places = (mapPayload?.pins || []).filter((pin) => pin.kind === "place");
             loadMaps().then((ready) => {
                 if (!ready || !window.google) {
@@ -1050,13 +1113,18 @@ function renderTurn(turn) {
     const section = el("article", "turn");
     if (turn.user) section.append(el("p", "user", turn.user));
     if (turn.pending) {
-        const live = el("div", "tools-live");
-        const label = el("p", "tools-label", "Thinking");
-        const list = el("div", "tools");
-        live.append(label, list);
-        section.append(live);
+        const label = el("p", "tools-label", requestProgress(turn.user));
+        label.setAttribute("role", "status");
+        const steps = toolsFold([]);
+        steps.hidden = true;
+        const draft = el("div", "answer answer-stream");
+        draft.hidden = true;
+        section.append(steps, label, draft);
+        section._draft = draft;
         section._liveLabel = label;
-        section._liveList = list;
+        section._liveSteps = steps;
+        section._liveList = steps.querySelector(".tools");
+        section._running = new Map();
         return section;
     }
     if (turn.tool_calls && turn.tool_calls.length) section.append(toolsFold(turn.tool_calls));
@@ -1112,23 +1180,42 @@ function readEvents(buffer) {
 }
 
 function applyStreamEvent(pending, event) {
-    if (event.type === "status") {
-        pending._liveLabel.textContent = event.text || "Thinking";
+    if (event.type === "error") throw new Error(event.text);
+    if (!log.contains(pending)) return;
+    if (event.type === "answer_delta") {
+        const draft = pending._draft;
+        pending._liveLabel.hidden = true;
+        draft.hidden = false;
+        if (!draft.firstChild) draft.append(document.createTextNode(""));
+        draft.firstChild.appendData(event.text);
         return;
     }
+    if (event.type === "answer_reset" || (event.type === "tool_start" && event.index !== 0)) {
+        pending._draft.replaceChildren();
+        pending._draft.hidden = true;
+        pending._liveLabel.hidden = false;
+    }
     if (event.type === "tool_start") {
-        pending._liveLabel.textContent = stepLabel(event.name);
+        pending._running.set(event.index, toolProgress(event));
         const row = toolBlock({ name: event.name, args: event.args, running: true });
         row.dataset.index = String(event.index);
         pending._liveList.append(row);
-        return;
-    }
-    if (event.type === "tool_end") {
+    } else if (event.type === "tool_end") {
+        pending._running.delete(event.index);
         const row = pending._liveList.querySelector(`[data-index="${event.index}"]`);
         const done = toolBlock({ name: event.name, args: event.args, result: event.result });
         done.dataset.index = String(event.index);
         if (row) row.replaceWith(done);
         else pending._liveList.append(done);
+    } else {
+        return;
+    }
+    const count = pending._liveList.childElementCount;
+    pending._liveSteps.hidden = false;
+    pending._liveSteps.querySelector("summary").textContent = countLabel(count, "step", "steps");
+    // The prefetched catalog is replayed for the step log, not a new search.
+    if (event.index !== 0) {
+        pending._liveLabel.textContent = [...pending._running.values()].at(-1) || resultProgress(event);
     }
 }
 
@@ -1514,6 +1601,21 @@ async function send(text) {
     const pending = renderTurn({ user: message, pending: true });
     log.append(pending);
     showFromTop(pending);
+    // On follow-ups the previous turn can still fill most of the viewport. Make
+    // room as the reply grows, stopping at its start or when the reader scrolls up.
+    let lastTop = logScroll.scrollTop;
+    let frame = null;
+    let following = true;
+    function revealTurn(turn) {
+        if (!following || !log.contains(turn) || logScroll.scrollTop < lastTop) {
+            following = false;
+            return;
+        }
+        const space = turn.getBoundingClientRect().top - logScroll.getBoundingClientRect().top - 8;
+        following = space > 1;
+        if (following) logScroll.scrollTop += space;
+        lastTop = logScroll.scrollTop;
+    }
     let keepFocus = true;
     try {
         const response = await fetch("/chat", {
@@ -1546,6 +1648,12 @@ async function send(text) {
                 if (event.type === "done") finished = event;
                 else applyStreamEvent(pending, event);
             });
+            if (following && frame == null) {
+                frame = requestAnimationFrame(() => {
+                    frame = null;
+                    revealTurn(pending);
+                });
+            }
         }
         if (!finished) {
             throw new Error("The reply ended before an answer arrived.");
@@ -1567,9 +1675,9 @@ async function send(text) {
             map: finished.map || null,
             follow_ups: finished.follow_ups || [],
         });
+        // Keep the reader's position when Markdown and the confirmed batch replace the draft.
         pending.replaceWith(done);
-        const answer = done.querySelector(".answer, .feature, .cards") || done;
-        showFromTop(answer);
+        revealTurn(done);
         refreshThreads();
     } catch (error) {
         if (!log.contains(pending)) keepFocus = false;
@@ -1583,6 +1691,7 @@ async function send(text) {
             }));
         }
     } finally {
+        if (frame != null) cancelAnimationFrame(frame);
         setBusy(false);
         if (keepFocus) input.focus();
     }

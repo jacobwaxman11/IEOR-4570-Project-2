@@ -252,6 +252,11 @@ button, textarea, select { font: inherit; color: inherit; }
     line-height: 1.55;
 }
 
+.answer-stream {
+    white-space: pre-wrap;
+    overflow-wrap: anywhere;
+}
+
 .answer p { margin: 0 0 10px; }
 .answer p:last-child { margin-bottom: 0; }
 .answer .md-h {
@@ -535,13 +540,11 @@ button, textarea, select { font: inherit; color: inherit; }
 .saved-actions { flex: none; justify-content: space-between; }
 .saved-actions .btn { padding: 6px 10px; font-size: 13px; }
 
-.tools-live, .tools-fold {
+.tools-fold {
     border: 1px solid var(--line);
     border-radius: 10px;
     background: var(--panel);
 }
-
-.tools-live { padding: 12px 14px; }
 
 .tools-fold summary {
     cursor: pointer;
@@ -556,11 +559,11 @@ button, textarea, select { font: inherit; color: inherit; }
 .tools { display: flex; flex-direction: column; gap: 12px; }
 
 .tools-label {
-    margin: 0 0 10px;
+    margin: 0;
     color: var(--muted);
-    font-size: 12px;
-    letter-spacing: 0.12em;
-    text-transform: uppercase;
+    font-size: 16px;
+    line-height: 1.5;
+    overflow-wrap: anywhere;
 }
 
 .tool { border-top: 1px solid var(--line); padding-top: 10px; }
@@ -568,6 +571,7 @@ button, textarea, select { font: inherit; color: inherit; }
 .tool-name { margin: 0; font-weight: 600; font-size: 14px; }
 .tool-key { margin-left: 8px; color: var(--muted); font-family: var(--mono); font-size: 12px; font-weight: 400; }
 .tool-status { margin: 6px 0 0; color: var(--muted); font-size: 13px; }
+.tools-label::before,
 .tool.running .tool-name::before {
     content: "";
     display: inline-block;
